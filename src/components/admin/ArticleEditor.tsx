@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bold,
+  CalendarClock,
   Code,
   Eye,
   Heading1,
@@ -19,7 +20,7 @@ import {
   Underline,
   Undo2,
 } from 'lucide-react';
-import type { Article, Category, MediaItem, Tag } from '../../types';
+import type { Article, ArticleStatus, Category, MediaItem, Tag } from '../../types';
 import { adminApi } from '../../lib/api';
 import { clientSlugify, countWordsFromHtml } from '../../lib/utils';
 import { sanitizeArticleHtml, safeExternalHref } from '../../lib/sanitize';
@@ -27,7 +28,7 @@ import { SafeImage } from '../common/SafeImage';
 import { MediaLibraryView } from './MediaLibraryView';
 
 interface ArticleEditorProps {
-  articleId: string | null; // null = new article
+  articleId: string | null;
   categories: Category[];
   tags: Tag[];
   authorName: string;
@@ -36,6 +37,14 @@ interface ArticleEditorProps {
   onSaved: (article: Article) => void;
   onPreview: (article: Article) => void;
   onTaxonomyChanged: () => void;
+}
+
+function toDatetimeLocal(iso: string | null): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 export function ArticleEditor({
@@ -66,7 +75,8 @@ export function ArticleEditor({
   const [availableTags, setAvailableTags] = useState<Tag[]>(initialTags);
   const [newTagName, setNewTagName] = useState('');
   const [isFeatured, setIsFeatured] = useState(false);
-  const [status, setStatus] = useState<'draft' | 'published'>('draft');
+  const [status, setStatus] = useState<ArticleStatus>('draft');
+  const [scheduleInput, setScheduleInput] = useState('');
   const [seoTitle, setSeoTitle] = useState('');
   const [metaDescription, setMetaDescription] = useState('');
   const [focusKeyword, setFocusKeyword] = useState('');
@@ -86,7 +96,25 @@ export function ArticleEditor({
 
   useEffect(() => {
     if (!articleId) {
+      setId(null);
+      setTitle('');
+      setSlug('');
+      setSlugManuallyEdited(false);
+      setExcerpt('');
+      setContentHtml('');
+      setFeaturedImage('');
+      setFeaturedImageAlt('');
+      setCategoryId(categories[0]?.id || '');
+      setTagIds([]);
+      setIsFeatured(false);
+      setStatus('draft');
+      setScheduleInput('');
+      setSeoTitle('');
+      setMetaDescription('');
+      setFocusKeyword('');
+      setPublishedAt(null);
       setLoading(false);
+      if (editorRef.current) editorRef.current.innerHTML = '';
       return;
     }
     let cancelled = false;
@@ -108,6 +136,7 @@ export function ArticleEditor({
         setTagIds(a.tagIds);
         setIsFeatured(a.isFeatured);
         setStatus(a.status);
+        setScheduleInput(toDatetimeLocal(a.scheduledFor));
         setSeoTitle(a.seoTitle);
         setMetaDescription(a.metaDescription);
         setFocusKeyword(a.focusKeyword);
@@ -115,9 +144,7 @@ export function ArticleEditor({
         setCreatedAt(a.createdAt);
       })
       .catch((err) => {
-        if (!cancelled) {
-          setFeedback({ type: 'error', text: err instanceof Error ? err.message : 'Failed to load article.' });
-        }
+        if (!cancelled) setFeedback({ type: 'error', text: err instanceof Error ? err.message : 'Failed to load post.' });
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -127,26 +154,19 @@ export function ArticleEditor({
     };
   }, [articleId, categories]);
 
-  // Keep contentEditable innerHTML synced when switching modes or finishing load
   useEffect(() => {
-    if (!loading && !htmlMode && editorRef.current) {
-      if (editorRef.current.innerHTML !== contentHtml) {
-        editorRef.current.innerHTML = sanitizeArticleHtml(contentHtml);
-      }
+    if (!loading && !htmlMode && editorRef.current && editorRef.current.innerHTML !== contentHtml) {
+      editorRef.current.innerHTML = sanitizeArticleHtml(contentHtml);
     }
   }, [loading, htmlMode]);
 
   const syncFromEditor = () => {
-    if (editorRef.current) {
-      setContentHtml(editorRef.current.innerHTML);
-    }
+    if (editorRef.current) setContentHtml(editorRef.current.innerHTML);
   };
 
   const captureSelection = () => {
     const sel = window.getSelection();
-    if (sel && sel.rangeCount > 0) {
-      savedRangeRef.current = sel.getRangeAt(0).cloneRange();
-    }
+    if (sel && sel.rangeCount > 0) savedRangeRef.current = sel.getRangeAt(0).cloneRange();
   };
 
   const restoreSelection = () => {
@@ -174,8 +194,7 @@ export function ArticleEditor({
     if (!editorRef.current) return;
     editorRef.current.focus();
     restoreSelection();
-    const imgHtml = `<img src="${url}" alt="${alt.replace(/"/g, '&quot;')}" />`;
-    document.execCommand('insertHTML', false, imgHtml);
+    document.execCommand('insertHTML', false, `<img src="${url}" alt="${alt.replace(/"/g, '&quot;')}" />`);
     syncFromEditor();
   };
 
@@ -210,13 +229,25 @@ export function ArticleEditor({
     }
   };
 
-  const handleSave = async (targetStatus: 'draft' | 'published') => {
+  const handleSave = async (targetStatus: ArticleStatus) => {
     if (saving) return;
     const finalHtml = htmlMode ? contentHtml : editorRef.current?.innerHTML ?? contentHtml;
     if (!title.trim()) {
-      setFeedback({ type: 'error', text: 'Please enter an article title before saving.' });
+      setFeedback({ type: 'error', text: 'Please enter a post title before saving.' });
       return;
     }
+    if (targetStatus === 'scheduled') {
+      if (!scheduleInput) {
+        setFeedback({ type: 'error', text: 'Choose a future date and time to schedule publication.' });
+        return;
+      }
+      const targetMs = new Date(scheduleInput).getTime();
+      if (Number.isNaN(targetMs) || targetMs <= Date.now()) {
+        setFeedback({ type: 'error', text: 'Scheduled date/time must be in the future.' });
+        return;
+      }
+    }
+
     setSaving(true);
     setFeedback(null);
 
@@ -230,6 +261,7 @@ export function ArticleEditor({
       categoryId: categoryId || categories[0]?.id || '',
       tagIds,
       status: targetStatus,
+      scheduledFor: targetStatus === 'scheduled' && scheduleInput ? new Date(scheduleInput).toISOString() : null,
       isFeatured,
       seoTitle: seoTitle.trim(),
       metaDescription: metaDescription.trim(),
@@ -238,9 +270,7 @@ export function ArticleEditor({
     };
 
     try {
-      const res = id
-        ? await adminApi.updateArticle(id, payload)
-        : await adminApi.createArticle(payload);
+      const res = id ? await adminApi.updateArticle(id, payload) : await adminApi.createArticle(payload);
       setId(res.article.id);
       setSlug(res.article.slug);
       setStatus(res.article.status);
@@ -250,12 +280,14 @@ export function ArticleEditor({
         type: 'success',
         text:
           targetStatus === 'published'
-            ? 'Article published! It is now live on the website and listed in sitemap.xml.'
-            : 'Draft saved securely.',
+            ? 'Post published! Live on the website and updated in /sitemap.xml.'
+            : targetStatus === 'scheduled'
+              ? `Post scheduled for ${new Date(res.article.scheduledFor!).toLocaleString()}. It will publish automatically.`
+              : 'Draft saved securely.',
       });
       onSaved(res.article);
     } catch (err) {
-      setFeedback({ type: 'error', text: err instanceof Error ? err.message : 'Failed to save article.' });
+      setFeedback({ type: 'error', text: err instanceof Error ? err.message : 'Failed to save post.' });
     } finally {
       setSaving(false);
     }
@@ -267,7 +299,7 @@ export function ArticleEditor({
     const selectedTags = availableTags.filter((t) => tagIds.includes(t.id));
     onPreview({
       id: id || 'preview',
-      title: title.trim() || 'Untitled Article',
+      title: title.trim() || 'Untitled Post',
       slug: slug.trim() || clientSlugify(title) || 'preview',
       excerpt: excerpt.trim(),
       contentHtml: finalHtml,
@@ -276,6 +308,7 @@ export function ArticleEditor({
       categoryId,
       tagIds,
       status,
+      scheduledFor: scheduleInput ? new Date(scheduleInput).toISOString() : null,
       isFeatured,
       viewCount: 0,
       readTimeMinutes: Math.max(1, Math.ceil(countWordsFromHtml(finalHtml) / 220)),
@@ -304,80 +337,52 @@ export function ArticleEditor({
   const words = countWordsFromHtml(contentHtml);
   const readTime = Math.max(1, Math.ceil(words / 220));
   const effectiveSeoTitle = seoTitle.trim() || (title.trim() ? `${title.trim()} — ${siteName}` : siteName);
-  const effectiveMetaDesc = metaDescription.trim() || excerpt.trim() || 'Article summary will appear in search snippets here.';
+  const effectiveMetaDesc = metaDescription.trim() || excerpt.trim() || 'Article summary will appear in search snippets.';
 
-  // Real SEO Focus Keyword checks
   const kw = focusKeyword.trim().toLowerCase();
   const plainBody = contentHtml.replace(/<[^>]*>/g, ' ').toLowerCase();
   const seoChecks = kw
     ? [
         { label: 'Focus keyword in title', pass: title.toLowerCase().includes(kw) },
-        { label: 'Focus keyword in URL slug', pass: slug.toLowerCase().includes(clientSlugify(kw)) },
+        { label: 'Focus keyword in permalink slug', pass: slug.toLowerCase().includes(clientSlugify(kw)) },
         { label: 'Focus keyword in meta description', pass: metaDescription.toLowerCase().includes(kw) },
-        { label: 'Focus keyword in article content', pass: plainBody.includes(kw) },
+        { label: 'Focus keyword in content body', pass: plainBody.includes(kw) },
       ]
     : [];
 
   if (loading) {
-    return (
-      <div className="p-12 text-center text-sm text-[#6B7280]">Loading article editor...</div>
-    );
+    return <div className="p-10 text-center text-xs text-[#646970]">Loading post editor...</div>;
   }
 
   return (
-    <div className="space-y-6">
-      {/* Editor Header Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#E5E7EB] pb-4">
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <button
             type="button"
             onClick={onBack}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#374151] border border-[#D1D5DB] bg-white hover:bg-[#F3F4F6] rounded-sm cursor-pointer"
+            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs bg-white border border-[#c3c4c7] hover:bg-[#f0f0f1] rounded-[3px] cursor-pointer"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            Articles
+            All Posts
           </button>
-          <div className="text-xs text-[#6B7280]">
-            <span className="font-semibold text-[#111827]">{id ? 'Edit Article' : 'New Article'}</span>
-            <span className="mx-1.5">·</span>
-            <span className="uppercase font-mono">{status}</span>
-          </div>
+          <h1 className="text-[21px] font-normal text-[#1d2327]">
+            {id ? 'Edit Post' : 'Add New Post'}
+          </h1>
         </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={handlePreview}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#111827] bg-white border border-[#D1D5DB] hover:border-[#111827] rounded-sm cursor-pointer"
-          >
-            <Eye className="w-3.5 h-3.5" />
-            Preview
-          </button>
-          <button
-            type="button"
-            disabled={saving}
-            onClick={() => handleSave('draft')}
-            className="px-4 py-2 text-xs font-semibold text-[#111827] bg-[#F3F4F6] hover:bg-[#E5E7EB] border border-[#D1D5DB] disabled:opacity-60 rounded-sm cursor-pointer"
-          >
-            {saving ? 'Saving...' : status === 'published' ? 'Unpublish to Draft' : 'Save Draft'}
-          </button>
-          <button
-            type="button"
-            disabled={saving}
-            onClick={() => handleSave('published')}
-            className="px-4 py-2 text-xs font-semibold text-white bg-[#1E3A8A] hover:bg-[#172E6E] disabled:opacity-60 rounded-sm cursor-pointer"
-          >
-            {saving ? 'Publishing...' : status === 'published' ? 'Update Published' : 'Publish Article'}
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={handlePreview}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#2271b1] border border-[#2271b1] bg-[#f6f7f7] hover:bg-[#f0f0f1] rounded-[3px] cursor-pointer"
+        >
+          <Eye className="w-3.5 h-3.5" /> Preview Changes
+        </button>
       </div>
 
       {feedback && (
         <div
-          className={`p-3.5 text-xs rounded-sm border ${
-            feedback.type === 'success'
-              ? 'bg-[#F0FDF4] border-[#BBF7D0] text-[#166534]'
-              : 'bg-[#FEF2F2] border-[#FECACA] text-[#991B1B]'
+          className={`px-3 py-2.5 text-xs bg-white border-l-4 ${
+            feedback.type === 'success' ? 'border-l-[#00a32a]' : 'border-l-[#d63638]'
           }`}
           role="status"
         >
@@ -385,27 +390,24 @@ export function ArticleEditor({
         </div>
       )}
 
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-        {/* Main Writing Column */}
-        <div className="xl:col-span-8 space-y-6">
-          <div className="bg-white border border-[#E5E7EB] p-5 sm:p-6 space-y-4">
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+        {/* Main Editor Column */}
+        <div className="xl:col-span-8 space-y-4">
+          <div className="space-y-2">
             <input
               type="text"
               value={title}
               onChange={(e) => {
                 setTitle(e.target.value);
-                if (!slugManuallyEdited) {
-                  setSlug(clientSlugify(e.target.value));
-                }
+                if (!slugManuallyEdited) setSlug(clientSlugify(e.target.value));
               }}
-              placeholder="Article Title"
-              aria-label="Article Title"
-              className="w-full font-serif text-3xl sm:text-4xl font-semibold text-[#171614] placeholder:text-[#9CA3AF] focus:outline-none border-b border-[#F3F4F6] pb-3"
+              placeholder="Add title"
+              aria-label="Post Title"
+              className="w-full px-3.5 py-2.5 font-serif text-2xl sm:text-3xl font-semibold text-[#1d2327] bg-white border border-[#8c8f94] rounded-[3px] focus:outline-none focus:border-[#2271b1]"
             />
-
-            <div className="flex flex-wrap items-center gap-2 text-xs text-[#6B7280]">
-              <span className="font-mono">URL:</span>
-              <span className="font-mono text-[#9CA3AF]">/article/</span>
+            <div className="flex flex-wrap items-center gap-1.5 text-xs text-[#50575e]">
+              <span className="font-semibold">Permalink:</span>
+              <span className="font-mono text-[#646970]">/article/</span>
               <input
                 type="text"
                 value={slug}
@@ -415,334 +417,246 @@ export function ArticleEditor({
                 }}
                 placeholder="custom-url-slug"
                 aria-label="Custom URL Slug"
-                className="flex-1 min-w-[180px] px-2 py-1 font-mono text-xs text-[#111827] bg-[#F9FAFB] border border-[#E5E7EB] rounded-sm focus:outline-none focus:border-[#1E3A8A]"
+                className="flex-1 min-w-[180px] max-w-sm px-2 py-0.5 font-mono text-xs bg-white border border-[#c3c4c7] rounded-[3px] focus:outline-none focus:border-[#2271b1]"
               />
             </div>
+          </div>
 
-            {/* Rich Text Toolbar */}
-            <div className="border border-[#D1D5DB] rounded-sm overflow-hidden">
-              <div className="flex flex-wrap items-center gap-1 p-2 bg-[#F9FAFB] border-b border-[#D1D5DB]">
-                <ToolbarBtn label="Paragraph" onClick={() => exec('formatBlock', 'P')}><Pilcrow className="w-3.5 h-3.5" /></ToolbarBtn>
-                <ToolbarBtn label="Heading 1" onClick={() => exec('formatBlock', 'H1')}><Heading1 className="w-4 h-4" /></ToolbarBtn>
-                <ToolbarBtn label="Heading 2" onClick={() => exec('formatBlock', 'H2')}><Heading2 className="w-4 h-4" /></ToolbarBtn>
-                <ToolbarBtn label="Heading 3" onClick={() => exec('formatBlock', 'H3')}><Heading3 className="w-4 h-4" /></ToolbarBtn>
-                <span className="w-px h-5 bg-[#D1D5DB] mx-1" />
-                <ToolbarBtn label="Bold" onClick={() => exec('bold')}><Bold className="w-3.5 h-3.5" /></ToolbarBtn>
-                <ToolbarBtn label="Italic" onClick={() => exec('italic')}><Italic className="w-3.5 h-3.5" /></ToolbarBtn>
-                <ToolbarBtn label="Underline" onClick={() => exec('underline')}><Underline className="w-3.5 h-3.5" /></ToolbarBtn>
-                <span className="w-px h-5 bg-[#D1D5DB] mx-1" />
-                <ToolbarBtn label="Bullet List" onClick={() => exec('insertUnorderedList')}><List className="w-3.5 h-3.5" /></ToolbarBtn>
-                <ToolbarBtn label="Numbered List" onClick={() => exec('insertOrderedList')}><ListOrdered className="w-3.5 h-3.5" /></ToolbarBtn>
-                <ToolbarBtn label="Blockquote" onClick={() => exec('formatBlock', 'BLOCKQUOTE')}><Quote className="w-3.5 h-3.5" /></ToolbarBtn>
-                <span className="w-px h-5 bg-[#D1D5DB] mx-1" />
-                <ToolbarBtn
-                  label="Insert Link"
-                  onClick={() => {
-                    captureSelection();
-                    setShowLinkInput((s) => !s);
-                  }}
-                >
-                  <Link2 className="w-3.5 h-3.5" />
-                </ToolbarBtn>
-                <ToolbarBtn
-                  label="Insert Image"
-                  onClick={() => {
-                    captureSelection();
-                    setMediaPickerTarget('inline');
-                  }}
-                >
-                  <ImageIcon className="w-3.5 h-3.5" />
-                </ToolbarBtn>
-                <span className="w-px h-5 bg-[#D1D5DB] mx-1" />
-                <ToolbarBtn label="Undo" onClick={() => exec('undo')}><Undo2 className="w-3.5 h-3.5" /></ToolbarBtn>
-                <ToolbarBtn label="Redo" onClick={() => exec('redo')}><Redo2 className="w-3.5 h-3.5" /></ToolbarBtn>
-                <div className="ml-auto flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!htmlMode) syncFromEditor();
-                      setHtmlMode((prev) => !prev);
-                    }}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-sm cursor-pointer ${
-                      htmlMode ? 'bg-[#171614] text-white' : 'text-[#374151] hover:bg-[#E5E7EB]'
-                    }`}
-                  >
-                    <Code className="w-3 h-3" />
-                    {htmlMode ? 'Visual' : 'HTML'}
-                  </button>
-                </div>
-              </div>
-
-              {showLinkInput && (
-                <form onSubmit={handleInsertLink} className="flex items-center gap-2 p-2 bg-[#EFF6FF] border-b border-[#BFDBFE]">
-                  <input
-                    type="url"
-                    required
-                    value={linkUrl}
-                    onChange={(e) => setLinkUrl(e.target.value)}
-                    placeholder="https://example.com/reference"
-                    className="flex-1 px-2.5 py-1 text-xs bg-white border border-[#D1D5DB] rounded-sm focus:outline-none focus:border-[#1E3A8A]"
-                  />
-                  <button type="submit" className="px-3 py-1 text-xs font-semibold text-white bg-[#1E3A8A] rounded-sm cursor-pointer">
-                    Apply
-                  </button>
-                  <button type="button" onClick={() => setShowLinkInput(false)} className="text-xs text-[#4B5563] px-2 cursor-pointer">
-                    Cancel
-                  </button>
-                </form>
-              )}
-
-              {htmlMode ? (
-                <textarea
-                  value={contentHtml}
-                  onChange={(e) => setContentHtml(e.target.value)}
-                  rows={18}
-                  aria-label="HTML source content"
-                  className="w-full p-5 font-mono text-xs text-[#111827] bg-white focus:outline-none leading-relaxed"
-                  placeholder="<p>Write clean HTML here...</p>"
-                />
-              ) : (
-                <div
-                  ref={editorRef}
-                  contentEditable
-                  suppressContentEditableWarning
-                  onInput={syncFromEditor}
-                  data-placeholder="Begin writing your article here..."
-                  className="editor-surface min-h-[380px] p-5 sm:p-6 text-[15px] text-[#1F2937] bg-white"
-                />
-              )}
-
-              <div className="px-4 py-2 bg-[#F9FAFB] border-t border-[#E5E7EB] flex items-center justify-between text-[11px] font-mono tabular-nums text-[#6B7280]">
-                <span>{words} words</span>
-                <span>~{readTime} min read</span>
-              </div>
+          <div className="bg-white border border-[#c3c4c7]">
+            <div className="flex flex-wrap items-center gap-1 p-2 bg-[#f6f7f7] border-b border-[#c3c4c7]">
+              <ToolbarBtn label="Paragraph" onClick={() => exec('formatBlock', 'P')}><Pilcrow className="w-3.5 h-3.5" /></ToolbarBtn>
+              <ToolbarBtn label="Heading 1" onClick={() => exec('formatBlock', 'H1')}><Heading1 className="w-4 h-4" /></ToolbarBtn>
+              <ToolbarBtn label="Heading 2" onClick={() => exec('formatBlock', 'H2')}><Heading2 className="w-4 h-4" /></ToolbarBtn>
+              <ToolbarBtn label="Heading 3" onClick={() => exec('formatBlock', 'H3')}><Heading3 className="w-4 h-4" /></ToolbarBtn>
+              <span className="w-px h-5 bg-[#c3c4c7] mx-1" />
+              <ToolbarBtn label="Bold" onClick={() => exec('bold')}><Bold className="w-3.5 h-3.5" /></ToolbarBtn>
+              <ToolbarBtn label="Italic" onClick={() => exec('italic')}><Italic className="w-3.5 h-3.5" /></ToolbarBtn>
+              <ToolbarBtn label="Underline" onClick={() => exec('underline')}><Underline className="w-3.5 h-3.5" /></ToolbarBtn>
+              <span className="w-px h-5 bg-[#c3c4c7] mx-1" />
+              <ToolbarBtn label="Bullet List" onClick={() => exec('insertUnorderedList')}><List className="w-3.5 h-3.5" /></ToolbarBtn>
+              <ToolbarBtn label="Numbered List" onClick={() => exec('insertOrderedList')}><ListOrdered className="w-3.5 h-3.5" /></ToolbarBtn>
+              <ToolbarBtn label="Blockquote" onClick={() => exec('formatBlock', 'BLOCKQUOTE')}><Quote className="w-3.5 h-3.5" /></ToolbarBtn>
+              <span className="w-px h-5 bg-[#c3c4c7] mx-1" />
+              <ToolbarBtn label="Insert Link" onClick={() => { captureSelection(); setShowLinkInput((s) => !s); }}><Link2 className="w-3.5 h-3.5" /></ToolbarBtn>
+              <ToolbarBtn label="Add Media" onClick={() => { captureSelection(); setMediaPickerTarget('inline'); }}><ImageIcon className="w-3.5 h-3.5" /></ToolbarBtn>
+              <span className="w-px h-5 bg-[#c3c4c7] mx-1" />
+              <ToolbarBtn label="Undo" onClick={() => exec('undo')}><Undo2 className="w-3.5 h-3.5" /></ToolbarBtn>
+              <ToolbarBtn label="Redo" onClick={() => exec('redo')}><Redo2 className="w-3.5 h-3.5" /></ToolbarBtn>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!htmlMode) syncFromEditor();
+                  setHtmlMode((prev) => !prev);
+                }}
+                className={`ml-auto inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium border rounded-[2px] cursor-pointer ${
+                  htmlMode ? 'bg-[#1d2327] text-white border-[#1d2327]' : 'bg-white text-[#50575e] border-[#c3c4c7]'
+                }`}
+              >
+                <Code className="w-3 h-3" />
+                {htmlMode ? 'Visual' : 'Code'}
+              </button>
             </div>
 
-            {/* Excerpt */}
-            <div className="space-y-1.5 pt-2">
-              <label htmlFor="article-excerpt" className="block text-xs font-semibold text-[#111827]">
-                Article Excerpt
-              </label>
+            {showLinkInput && (
+              <form onSubmit={handleInsertLink} className="flex items-center gap-2 p-2 bg-[#f0f6fc] border-b border-[#c3c4c7]">
+                <input
+                  type="url"
+                  required
+                  value={linkUrl}
+                  onChange={(e) => setLinkUrl(e.target.value)}
+                  placeholder="https://example.com"
+                  className="flex-1 px-2.5 py-1 text-xs bg-white border border-[#8c8f94] rounded-[3px]"
+                />
+                <button type="submit" className="px-3 py-1 text-xs font-semibold text-white bg-[#2271b1] rounded-[3px] cursor-pointer">Apply</button>
+                <button type="button" onClick={() => setShowLinkInput(false)} className="text-xs text-[#50575e] px-2 cursor-pointer">Cancel</button>
+              </form>
+            )}
+
+            {htmlMode ? (
               <textarea
-                id="article-excerpt"
+                value={contentHtml}
+                onChange={(e) => setContentHtml(e.target.value)}
+                rows={18}
+                className="w-full p-5 font-mono text-xs bg-white focus:outline-none leading-relaxed"
+              />
+            ) : (
+              <div
+                ref={editorRef}
+                contentEditable
+                suppressContentEditableWarning
+                onInput={syncFromEditor}
+                data-placeholder="Write your article here..."
+                className="editor-surface min-h-[380px] p-5 text-[15px] bg-white"
+              />
+            )}
+
+            <div className="px-4 py-1.5 bg-[#f6f7f7] border-t border-[#c3c4c7] flex justify-between text-[11px] font-mono tabular-nums text-[#646970]">
+              <span>Word count: {words}</span>
+              <span>Reading time: ~{readTime} min</span>
+            </div>
+          </div>
+
+          {/* Excerpt Metabox */}
+          <div className="bg-white border border-[#c3c4c7]">
+            <div className="px-4 py-2 border-b border-[#c3c4c7] text-xs font-semibold text-[#1d2327]">Excerpt</div>
+            <div className="p-4">
+              <textarea
                 rows={3}
                 value={excerpt}
                 onChange={(e) => setExcerpt(e.target.value)}
-                placeholder="Write a concise 1–2 sentence summary displayed on cards and below the article headline."
-                className="w-full p-3 text-sm border border-[#D1D5DB] rounded-sm focus:outline-none focus:border-[#1E3A8A]"
+                placeholder="Write a concise summary displayed on article cards and search results."
+                className="w-full p-2.5 text-sm border border-[#8c8f94] rounded-[3px] focus:outline-none focus:border-[#2271b1]"
               />
             </div>
           </div>
 
-          {/* SEO Settings Box */}
-          <div className="bg-white border border-[#E5E7EB] p-5 sm:p-6 space-y-5">
-            <div className="border-b border-[#F3F4F6] pb-3">
-              <h3 className="text-sm font-semibold text-[#111827]">Search Engine Optimization (SEO)</h3>
-              <p className="text-xs text-[#6B7280] mt-0.5">
-                Controls Google snippet metadata, Open Graph tags, and Schema markup for this article.
-              </p>
+          {/* SEO Metabox */}
+          <div className="bg-white border border-[#c3c4c7]">
+            <div className="px-4 py-2 border-b border-[#c3c4c7] text-xs font-semibold text-[#1d2327]">
+              SEO &amp; Social Metadata
             </div>
-
-            {/* Search Snippet Preview */}
-            <div className="p-4 bg-[#F9FAFB] border border-[#E5E7EB] space-y-1">
-              <p className="text-[11px] text-[#4B5563] truncate">
-                {window.location.origin}/article/{slug || 'your-article-slug'}
-              </p>
-              <p className="text-base font-medium text-[#1A0DAB] leading-snug line-clamp-1">
-                {effectiveSeoTitle}
-              </p>
-              <p className="text-xs text-[#4D5156] leading-relaxed line-clamp-2">
-                {effectiveMetaDesc}
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="space-y-1.5">
-                <div className="flex justify-between text-xs">
-                  <label htmlFor="seo-title" className="font-medium text-[#374151]">SEO Title</label>
-                  <span className="font-mono text-[#6B7280] tabular-nums">{seoTitle.length}/60</span>
+            <div className="p-4 space-y-4">
+              <div className="p-3.5 bg-[#f6f7f7] border border-[#dcdcde] space-y-0.5">
+                <p className="text-[11px] text-[#50575e] truncate">{window.location.origin}/article/{slug || 'post-slug'}</p>
+                <p className="text-sm font-medium text-[#1a0dab] line-clamp-1">{effectiveSeoTitle}</p>
+                <p className="text-xs text-[#4d5156] line-clamp-2">{effectiveMetaDesc}</p>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                <div>
+                  <div className="flex justify-between mb-1"><label className="font-semibold">SEO Title</label><span className="font-mono text-[#646970]">{seoTitle.length}/60</span></div>
+                  <input value={seoTitle} onChange={(e) => setSeoTitle(e.target.value)} className="w-full px-2.5 py-1.5 border border-[#8c8f94] rounded-[3px]" />
                 </div>
-                <input
-                  id="seo-title"
-                  value={seoTitle}
-                  onChange={(e) => setSeoTitle(e.target.value)}
-                  placeholder="Optional custom search title"
-                  className="w-full min-h-[38px] px-3 text-sm border border-[#D1D5DB] rounded-sm focus:outline-none focus:border-[#1E3A8A]"
-                />
+                <div>
+                  <label className="block font-semibold mb-1">Focus Keyword</label>
+                  <input value={focusKeyword} onChange={(e) => setFocusKeyword(e.target.value)} className="w-full px-2.5 py-1.5 border border-[#8c8f94] rounded-[3px]" />
+                </div>
               </div>
-
-              <div className="space-y-1.5">
-                <label htmlFor="focus-keyword" className="block text-xs font-medium text-[#374151]">
-                  Focus Keyword
-                </label>
-                <input
-                  id="focus-keyword"
-                  value={focusKeyword}
-                  onChange={(e) => setFocusKeyword(e.target.value)}
-                  placeholder="e.g., renewable grid storage"
-                  className="w-full min-h-[38px] px-3 text-sm border border-[#D1D5DB] rounded-sm focus:outline-none focus:border-[#1E3A8A]"
-                />
+              <div className="text-xs">
+                <div className="flex justify-between mb-1"><label className="font-semibold">Meta Description</label><span className="font-mono text-[#646970]">{metaDescription.length}/160</span></div>
+                <textarea rows={2} value={metaDescription} onChange={(e) => setMetaDescription(e.target.value)} className="w-full p-2 border border-[#8c8f94] rounded-[3px]" />
               </div>
+              {seoChecks.length > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-2 border-t border-[#f0f0f1] text-xs">
+                  {seoChecks.map((check) => (
+                    <div key={check.label} className={check.pass ? 'text-[#007017]' : 'text-[#996800]'}>
+                      {check.pass ? 'Pass:' : 'Missing:'} {check.label}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
-
-            <div className="space-y-1.5">
-              <div className="flex justify-between text-xs">
-                <label htmlFor="meta-desc" className="font-medium text-[#374151]">Meta Description</label>
-                <span className="font-mono text-[#6B7280] tabular-nums">{metaDescription.length}/160</span>
-              </div>
-              <textarea
-                id="meta-desc"
-                rows={2}
-                value={metaDescription}
-                onChange={(e) => setMetaDescription(e.target.value)}
-                placeholder="Compelling 120–160 character description for search engine results."
-                className="w-full p-3 text-sm border border-[#D1D5DB] rounded-sm focus:outline-none focus:border-[#1E3A8A]"
-              />
-            </div>
-
-            {seoChecks.length > 0 && (
-              <div className="pt-2 border-t border-[#F3F4F6] grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                {seoChecks.map((check) => (
-                  <div
-                    key={check.label}
-                    className={check.pass ? 'text-[#166534]' : 'text-[#92400E]'}
-                  >
-                    {check.pass ? 'Pass:' : 'Missing:'} {check.label}
-                  </div>
-                ))}
-              </div>
-            )}
           </div>
         </div>
 
-        {/* Right Publishing Inspector Sidebar */}
-        <aside className="xl:col-span-4 space-y-5">
-          {/* Publishing Options */}
-          <div className="bg-white border border-[#E5E7EB] p-5 space-y-4">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-[#6B7280]">
-              Publishing
-            </h3>
-            <label className="flex items-start gap-2.5 text-sm text-[#111827] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={isFeatured}
-                onChange={(e) => setIsFeatured(e.target.checked)}
-                className="mt-0.5 rounded border-[#D1D5DB]"
-              />
-              <span>
-                <span className="font-medium block">Featured Article</span>
-                <span className="text-xs text-[#6B7280]">Highlight prominently on the homepage lead slot.</span>
-              </span>
-            </label>
-          </div>
-
-          {/* Featured Image */}
-          <div className="bg-white border border-[#E5E7EB] p-5 space-y-3">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-[#6B7280]">
-              Featured Image
-            </h3>
-            {featuredImage ? (
-              <div className="space-y-2">
-                <div className="aspect-[16/10] border border-[#E5E7EB] bg-[#F3F4F6] overflow-hidden relative">
-                  <SafeImage src={featuredImage} alt={featuredImageAlt || title} className="w-full h-full object-cover" />
-                </div>
-                <div className="flex items-center justify-between text-xs">
-                  <button
-                    type="button"
-                    onClick={() => setMediaPickerTarget('featured')}
-                    className="text-[#1E3A8A] font-medium hover:underline cursor-pointer"
-                  >
-                    Change image
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setFeaturedImage('');
-                      setFeaturedImageAlt('');
-                    }}
-                    className="text-[#DC2626] hover:underline cursor-pointer"
-                  >
-                    Remove
-                  </button>
-                </div>
+        {/* Right wp-admin Metabox Sidebar */}
+        <aside className="xl:col-span-4 space-y-4">
+          {/* Publish Metabox */}
+          <div className="bg-white border border-[#c3c4c7]">
+            <div className="px-4 py-2 border-b border-[#c3c4c7] text-xs font-semibold text-[#1d2327]">Publish</div>
+            <div className="p-4 space-y-3 text-xs">
+              <div className="flex items-center justify-between">
+                <span>Status: <strong className="capitalize">{status}</strong></span>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => handleSave('draft')}
+                  className="px-2.5 py-1 font-medium text-[#2271b1] border border-[#2271b1] bg-[#f6f7f7] hover:bg-[#f0f0f1] rounded-[3px] cursor-pointer"
+                >
+                  {status === 'published' ? 'Unpublish' : 'Save Draft'}
+                </button>
               </div>
-            ) : (
+
+              <label className="flex items-center gap-2 pt-2 border-t border-[#f0f0f1] cursor-pointer">
+                <input type="checkbox" checked={isFeatured} onChange={(e) => setIsFeatured(e.target.checked)} />
+                <span className="font-medium text-[#1d2327]">Stick to homepage (Featured)</span>
+              </label>
+
+              {/* Schedule Publication */}
+              <div className="pt-2 border-t border-[#f0f0f1] space-y-2">
+                <label className="flex items-center gap-1.5 font-semibold text-[#1d2327]">
+                  <CalendarClock className="w-3.5 h-3.5 text-[#50575e]" />
+                  Schedule Publication
+                </label>
+                <input
+                  type="datetime-local"
+                  value={scheduleInput}
+                  onChange={(e) => setScheduleInput(e.target.value)}
+                  className="w-full px-2 py-1.5 text-xs bg-white border border-[#8c8f94] rounded-[3px]"
+                />
+                {scheduleInput && (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => handleSave('scheduled')}
+                    className="w-full py-1.5 text-xs font-medium text-[#2271b1] border border-[#2271b1] bg-[#f0f6fc] hover:bg-[#e5effa] rounded-[3px] cursor-pointer"
+                  >
+                    Schedule Post
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="px-4 py-3 bg-[#f6f7f7] border-t border-[#c3c4c7] flex items-center justify-between gap-2">
               <button
                 type="button"
-                onClick={() => setMediaPickerTarget('featured')}
-                className="w-full py-8 border border-dashed border-[#D1D5DB] hover:border-[#1E3A8A] bg-[#F9FAFB] flex flex-col items-center justify-center gap-2 text-xs font-medium text-[#4B5563] cursor-pointer"
+                onClick={handlePreview}
+                className="text-xs text-[#2271b1] hover:underline cursor-pointer"
               >
-                <ImageIcon className="w-5 h-5 text-[#9CA3AF]" />
-                Choose or Upload Featured Image
+                Preview
               </button>
-            )}
-            <input
-              type="text"
-              value={featuredImage}
-              onChange={(e) => setFeaturedImage(e.target.value)}
-              placeholder="Or paste https:// image URL"
-              className="w-full px-2.5 py-1.5 text-xs border border-[#D1D5DB] rounded-sm focus:outline-none focus:border-[#1E3A8A]"
-            />
-            <input
-              type="text"
-              value={featuredImageAlt}
-              onChange={(e) => setFeaturedImageAlt(e.target.value)}
-              placeholder="Image alt description (recommended)"
-              className="w-full px-2.5 py-1.5 text-xs border border-[#D1D5DB] rounded-sm focus:outline-none focus:border-[#1E3A8A]"
-            />
-          </div>
-
-          {/* Category */}
-          <div className="bg-white border border-[#E5E7EB] p-5 space-y-2.5">
-            <label htmlFor="article-category" className="block text-xs font-semibold uppercase tracking-wider text-[#6B7280]">
-              Category
-            </label>
-            <select
-              id="article-category"
-              value={categoryId}
-              onChange={(e) => setCategoryId(e.target.value)}
-              className="w-full min-h-[40px] px-3 text-sm bg-white border border-[#D1D5DB] rounded-sm focus:outline-none focus:border-[#1E3A8A]"
-            >
-              {categories.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {/* Tags */}
-          <div className="bg-white border border-[#E5E7EB] p-5 space-y-3">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-[#6B7280]">
-              Tags
-            </h3>
-            <div className="flex gap-1.5">
-              <input
-                type="text"
-                value={newTagName}
-                onChange={(e) => setNewTagName(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    handleAddTag();
-                  }
-                }}
-                placeholder="New tag name"
-                className="flex-1 min-w-0 px-2.5 py-1.5 text-xs border border-[#D1D5DB] rounded-sm focus:outline-none focus:border-[#1E3A8A]"
-              />
               <button
                 type="button"
-                onClick={handleAddTag}
-                className="px-2.5 py-1.5 text-xs font-semibold bg-[#F3F4F6] hover:bg-[#E5E7EB] border border-[#D1D5DB] rounded-sm cursor-pointer"
-                aria-label="Add tag"
+                disabled={saving}
+                onClick={() => handleSave('published')}
+                className="px-4 py-1.5 text-xs font-semibold text-white bg-[#2271b1] hover:bg-[#135e96] disabled:opacity-60 rounded-[3px] cursor-pointer"
               >
-                <Plus className="w-3.5 h-3.5" />
+                {saving ? 'Saving...' : status === 'published' ? 'Update' : 'Publish'}
               </button>
             </div>
-            {availableTags.length === 0 ? (
-              <p className="text-xs text-[#6B7280]">No tags yet. Create one above.</p>
-            ) : (
-              <div className="flex flex-wrap gap-2">
+          </div>
+
+          {/* Categories Metabox */}
+          <div className="bg-white border border-[#c3c4c7]">
+            <div className="px-4 py-2 border-b border-[#c3c4c7] text-xs font-semibold text-[#1d2327]">Category</div>
+            <div className="p-4">
+              <select
+                value={categoryId}
+                onChange={(e) => setCategoryId(e.target.value)}
+                aria-label="Category"
+                className="w-full px-2.5 py-1.5 text-xs bg-white border border-[#8c8f94] rounded-[3px]"
+              >
+                {categories.map((c) => (
+                  <option key={c.id} value={c.id}>{c.name}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {/* Tags Metabox */}
+          <div className="bg-white border border-[#c3c4c7]">
+            <div className="px-4 py-2 border-b border-[#c3c4c7] text-xs font-semibold text-[#1d2327]">Tags</div>
+            <div className="p-4 space-y-3">
+              <div className="flex gap-1.5">
+                <input
+                  value={newTagName}
+                  onChange={(e) => setNewTagName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleAddTag();
+                    }
+                  }}
+                  placeholder="Add new tag"
+                  className="flex-1 min-w-0 px-2 py-1 text-xs border border-[#8c8f94] rounded-[3px]"
+                />
+                <button
+                  type="button"
+                  onClick={handleAddTag}
+                  className="px-2.5 py-1 text-xs border border-[#2271b1] text-[#2271b1] bg-[#f6f7f7] rounded-[3px] cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
                 {availableTags.map((tag) => {
                   const active = tagIds.includes(tag.id);
                   return (
@@ -754,10 +668,8 @@ export function ArticleEditor({
                           prev.includes(tag.id) ? prev.filter((t) => t !== tag.id) : [...prev, tag.id]
                         )
                       }
-                      className={`px-2.5 py-1 text-xs border rounded-sm cursor-pointer transition-colors ${
-                        active
-                          ? 'bg-[#171614] text-white border-[#171614]'
-                          : 'bg-white text-[#374151] border-[#D1D5DB] hover:border-[#111827]'
+                      className={`px-2 py-0.5 text-xs border rounded-[3px] cursor-pointer ${
+                        active ? 'bg-[#2271b1] text-white border-[#2271b1]' : 'bg-[#f6f7f7] text-[#50575e] border-[#c3c4c7]'
                       }`}
                     >
                       {tag.name}
@@ -765,19 +677,52 @@ export function ArticleEditor({
                   );
                 })}
               </div>
-            )}
+            </div>
+          </div>
+
+          {/* Featured Image Metabox */}
+          <div className="bg-white border border-[#c3c4c7]">
+            <div className="px-4 py-2 border-b border-[#c3c4c7] text-xs font-semibold text-[#1d2327]">Featured Image</div>
+            <div className="p-4 space-y-2.5">
+              {featuredImage ? (
+                <>
+                  <div className="aspect-[16/10] border border-[#dcdcde] bg-[#f0f0f1] overflow-hidden">
+                    <SafeImage src={featuredImage} alt={featuredImageAlt || title} className="w-full h-full object-cover" />
+                  </div>
+                  <div className="flex justify-between text-xs">
+                    <button type="button" onClick={() => setMediaPickerTarget('featured')} className="text-[#2271b1] hover:underline cursor-pointer">Replace image</button>
+                    <button type="button" onClick={() => { setFeaturedImage(''); setFeaturedImageAlt(''); }} className="text-[#b32d2e] hover:underline cursor-pointer">Remove</button>
+                  </div>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setMediaPickerTarget('featured')}
+                  className="w-full py-6 border border-dashed border-[#8c8f94] bg-[#f6f7f7] hover:border-[#2271b1] text-xs font-medium text-[#2271b1] cursor-pointer"
+                >
+                  Set featured image
+                </button>
+              )}
+              <input
+                value={featuredImage}
+                onChange={(e) => setFeaturedImage(e.target.value)}
+                placeholder="Or paste image URL"
+                className="w-full px-2 py-1 text-xs border border-[#8c8f94] rounded-[3px]"
+              />
+              <input
+                value={featuredImageAlt}
+                onChange={(e) => setFeaturedImageAlt(e.target.value)}
+                placeholder="Alt text for SEO"
+                className="w-full px-2 py-1 text-xs border border-[#8c8f94] rounded-[3px]"
+              />
+            </div>
           </div>
         </aside>
       </div>
 
-      {/* Media Picker Modal */}
       {mediaPickerTarget && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-        >
-          <div className="w-full max-w-[1000px] bg-white border border-[#D1D5DB] shadow-xl overflow-hidden">
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4" role="dialog" aria-modal="true">
+          <div className="w-full max-w-[1000px] bg-white border border-[#c3c4c7] shadow-xl overflow-hidden">
             <MediaLibraryView
               pickerMode
               onSelect={handleMediaSelected}
@@ -790,15 +735,7 @@ export function ArticleEditor({
   );
 }
 
-function ToolbarBtn({
-  label,
-  onClick,
-  children,
-}: {
-  label: string;
-  onClick: () => void;
-  children: React.ReactNode;
-}) {
+function ToolbarBtn({ label, onClick, children }: { label: string; onClick: () => void; children: React.ReactNode }) {
   return (
     <button
       type="button"
@@ -806,7 +743,7 @@ function ToolbarBtn({
       aria-label={label}
       onMouseDown={(e) => e.preventDefault()}
       onClick={onClick}
-      className="p-1.5 text-[#374151] hover:bg-[#E5E7EB] hover:text-[#111827] rounded-sm cursor-pointer"
+      className="p-1.5 text-[#50575e] hover:bg-[#dcdcde] hover:text-[#1d2327] rounded-[2px] cursor-pointer"
     >
       {children}
     </button>

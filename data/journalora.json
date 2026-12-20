@@ -1,0 +1,395 @@
+{
+  "owner": {
+    "id": "usr_458f3410ef034d3f",
+    "name": "Test Owner",
+    "email": "owner@journalora.test",
+    "bio": "Owner and Chief Editor at JOURNALORA.",
+    "avatarUrl": "",
+    "role": "owner",
+    "passwordHash": "c4397012a240ac4f61eb2386f2ec6f25d2499490c866ba1c01231736c9921f849b33ccf81bf176d728dcb725d3e9296f05495c73a84892a9d10a7b8c725a0142",
+    "passwordSalt": "673bd8b0e3156b0c28c6cfc3983d675a",
+    "passwordVersion": "107fb889aeeff95b",
+    "createdAt": "2026-12-20T12:33:10.061Z",
+    "updatedAt": "2026-12-20T12:33:10.061Z"
+  },
+  "users": [
+    {
+      "id": "usr_458f3410ef034d3f",
+      "name": "Test Owner",
+      "email": "owner@journalora.test",
+      "bio": "Owner and Chief Editor at JOURNALORA.",
+      "avatarUrl": "",
+      "role": "owner",
+      "passwordHash": "c4397012a240ac4f61eb2386f2ec6f25d2499490c866ba1c01231736c9921f849b33ccf81bf176d728dcb725d3e9296f05495c73a84892a9d10a7b8c725a0142",
+      "passwordSalt": "673bd8b0e3156b0c28c6cfc3983d675a",
+      "passwordVersion": "107fb889aeeff95b",
+      "createdAt": "2026-12-20T12:33:10.061Z",
+      "updatedAt": "2026-12-20T12:33:10.061Z"
+    }
+  ],
+  "articles": [],
+  "pages": [
+    {
+      "id": "page_about",
+      "title": "About Us",
+      "slug": "about",
+      "excerpt": "An independent publication built for deliberate reading.",
+      "contentHtml": "<p>JOURNALORA is an owner-operated digital journal dedicated to clear reporting, reasoned commentary, and lasting essays across business, technology, sports, entertainment, education, lifestyle, health, and travel.</p>\n<p>Every article published here is authored, reviewed, and curated manually by the editorial desk. We prioritize clarity over urgency, depth over noise, and direct accountability to our readers.</p>\n<p>You can edit this About page directly from wp-admin → Pages.</p>",
+      "status": "published",
+      "isSystem": true,
+      "systemKey": "about",
+      "seoTitle": "About Us — JOURNALORA",
+      "metaDescription": "An independent publication built for deliberate reading.",
+      "authorName": "JOURNALORA",
+      "createdAt": "2026-12-20T12:32:53.209Z",
+      "updatedAt": "2026-12-20T12:32:53.209Z"
+    },
+    {
+      "id": "page_contact",
+      "title": "Contact Us",
+      "slug": "contact",
+      "excerpt": "Reach the editorial desk directly.",
+      "contentHtml": "<p>Send story inquiries, corrections, licensing questions, or reader correspondence directly to the JOURNALORA administration inbox.</p>",
+      "status": "published",
+      "isSystem": true,
+      "systemKey": "contact",
+      "seoTitle": "Contact Us — JOURNALORA",
+      "metaDescription": "Contact the editorial desk at JOURNALORA.",
+      "authorName": "JOURNALORA",
+      "createdAt": "2026-12-20T12:32:53.209Z",
+      "updatedAt": "2026-12-20T12:32:53.209Z"
+    },
+    {
+      "id": "page_privacy",
+      "title": "Privacy Policy",
+      "slug": "privacy-policy",
+      "excerpt": "How reader data and messages are handled.",
+      "contentHtml": "<p>JOURNALORA respects reader privacy and collects only the information necessary to operate the publication.</p>\n<h2>Newsletter Subscriptions</h2><p>When you voluntarily subscribe to our newsletter, we store your email address solely to send publication updates. You may request removal at any time via the Contact page.</p>\n<h2>Contact Form Submissions</h2><p>Messages sent through the Contact Us page are stored securely for the editorial administrator to read and respond. We do not sell or share contact details with third parties.</p>\n<h2>Cookies & Storage</h2><p>Public reading requires no account and sets no advertising tracking cookies. Article view counts are incremented anonymously to surface popular essays.</p>",
+      "status": "published",
+      "isSystem": true,
+      "systemKey": "privacy-policy",
+      "seoTitle": "Privacy Policy — JOURNALORA",
+      "metaDescription": "Read the privacy policy for JOURNALORA.",
+      "authorName": "JOURNALORA",
+      "createdAt": "2026-12-20T12:32:53.209Z",
+      "updatedAt": "2026-12-20T12:32:53.209Z"
+    },
+    {
+      "id": "page_terms",
+      "title": "Terms & Conditions",
+      "slug": "terms",
+      "excerpt": "Terms governing use of this publication.",
+      "contentHtml": "<p>By accessing and reading JOURNALORA, you agree to the following terms.</p>\n<h2>Editorial Content</h2><p>All published articles, photographs, and essays are the intellectual property of JOURNALORA and their respective authors unless otherwise noted. Brief quotations with clear attribution and a link to the original article are welcome.</p>\n<h2>Accuracy & Commentary</h2><p>Content is provided for informational and editorial purposes. Opinions expressed in essays represent the views of the publication at the time of writing.</p>\n<h2>External Links</h2><p>Articles may reference external sources for citation and further reading. JOURNALORA is not responsible for the content or practices of external websites.</p>",
+      "status": "published",
+      "isSystem": true,
+      "systemKey": "terms",
+      "seoTitle": "Terms & Conditions — JOURNALORA",
+      "metaDescription": "Terms and conditions for reading JOURNALORA.",
+      "authorName": "JOURNALORA",
+      "createdAt": "2026-12-20T12:32:53.209Z",
+      "updatedAt": "2026-12-20T12:32:53.209Z"
+    }
+  ],
+  "comments": [],
+  "categories": [
+    {
+      "id": "cat_business",
+      "name": "Business",
+      "slug": "business",
+      "description": "Markets, enterprise strategy, leadership, and economic commentary.",
+      "createdAt": "2026-12-20T12:32:53.209Z"
+    },
+    {
+      "id": "cat_technology",
+      "name": "Technology",
+      "slug": "technology",
+      "description": "Software engineering, hardware, science, and digital infrastructure.",
+      "createdAt": "2026-12-20T12:32:53.209Z"
+    },
+    {
+      "id": "cat_sports",
+      "name": "Sports",
+      "slug": "sports",
+      "description": "Athletics, competition analysis, tactics, and sporting culture.",
+      "createdAt": "2026-12-20T12:32:53.209Z"
+    },
+    {
+      "id": "cat_entertainment",
+      "name": "Entertainment",
+      "slug": "entertainment",
+      "description": "Film, television, literature, music, and contemporary arts.",
+      "createdAt": "2026-12-20T12:32:53.209Z"
+    },
+    {
+      "id": "cat_education",
+      "name": "Education",
+      "slug": "education",
+      "description": "Learning methods, academic research, pedagogy, and institutional reform.",
+      "createdAt": "2026-12-20T12:32:53.209Z"
+    },
+    {
+      "id": "cat_lifestyle",
+      "name": "Lifestyle",
+      "slug": "lifestyle",
+      "description": "Design, architecture, living well, and thoughtful daily routines.",
+      "createdAt": "2026-12-20T12:32:53.209Z"
+    },
+    {
+      "id": "cat_health",
+      "name": "Health",
+      "slug": "health",
+      "description": "Medicine, nutrition, mental clarity, and public wellness.",
+      "createdAt": "2026-12-20T12:32:53.209Z"
+    },
+    {
+      "id": "cat_travel",
+      "name": "Travel",
+      "slug": "travel",
+      "description": "Dispatches, destinations, geography, and field notes from abroad.",
+      "createdAt": "2026-12-20T12:32:53.209Z"
+    },
+    {
+      "id": "cat_general-journal",
+      "name": "General Journal",
+      "slug": "general-journal",
+      "description": "Essays, editorials, reflections, and interdisciplinary notes.",
+      "createdAt": "2026-12-20T12:32:53.209Z"
+    }
+  ],
+  "tags": [],
+  "media": [],
+  "subscribers": [],
+  "contactMessages": [],
+  "activity": [
+    {
+      "id": "act_0f07ae2b41194428",
+      "type": "user",
+      "message": "Removed user \"Guest Author\"",
+      "actor": "Test Owner",
+      "createdAt": "2026-12-20T12:34:04.791Z"
+    },
+    {
+      "id": "act_3870abb8b1dc43be",
+      "type": "user",
+      "message": "Added author user \"Guest Author\"",
+      "actor": "Test Owner",
+      "createdAt": "2026-12-20T12:34:04.736Z"
+    },
+    {
+      "id": "act_56995c6c7113418c",
+      "type": "settings",
+      "message": "Updated plugin modules configuration",
+      "actor": "Test Owner",
+      "createdAt": "2026-12-20T12:34:04.683Z"
+    },
+    {
+      "id": "act_ec5cfdd54eeb4476",
+      "type": "settings",
+      "message": "Updated plugin modules configuration",
+      "actor": "Test Owner",
+      "createdAt": "2026-12-20T12:34:04.676Z"
+    },
+    {
+      "id": "act_61d132052b9e4e5e",
+      "type": "settings",
+      "message": "Updated appearance (theme: archival)",
+      "actor": "Test Owner",
+      "createdAt": "2026-12-20T12:34:04.671Z"
+    },
+    {
+      "id": "act_70d61617f1dd44e9",
+      "type": "page",
+      "message": "Deleted page \"Private Roadmap\"",
+      "actor": "Test Owner",
+      "createdAt": "2026-12-20T12:34:04.665Z"
+    },
+    {
+      "id": "act_998e1616a41545e7",
+      "type": "page",
+      "message": "Deleted page \"Editorial Guidelines\"",
+      "actor": "Test Owner",
+      "createdAt": "2026-12-20T12:34:04.662Z"
+    },
+    {
+      "id": "act_43a888c846c244fb",
+      "type": "page",
+      "message": "Created page \"Private Roadmap\"",
+      "actor": "Test Owner",
+      "createdAt": "2026-12-20T12:34:04.655Z"
+    },
+    {
+      "id": "act_8a37636c4b6d4377",
+      "type": "page",
+      "message": "Created page \"Editorial Guidelines\"",
+      "actor": "Test Owner",
+      "createdAt": "2026-12-20T12:34:04.647Z"
+    },
+    {
+      "id": "act_c368efebb00f4af7",
+      "type": "media",
+      "message": "Uploaded image \"pixel.png\"",
+      "actor": "Test Owner",
+      "createdAt": "2026-12-20T12:34:04.610Z"
+    },
+    {
+      "id": "act_e5a8e9f3f4db4aba",
+      "type": "post",
+      "message": "Deleted post \"Draft Secret Post\"",
+      "actor": "Test Owner",
+      "createdAt": "2026-12-20T12:33:51.930Z"
+    },
+    {
+      "id": "act_fa6de4ee3b0f4d3b",
+      "type": "post",
+      "message": "Deleted post \"Lifecycle Test Post 1797770013015\"",
+      "actor": "Test Owner",
+      "createdAt": "2026-12-20T12:33:51.927Z"
+    },
+    {
+      "id": "act_178543953ac74268",
+      "type": "post",
+      "message": "Updated post \"Lifecycle Test Post 1797770013015\" (draft)",
+      "actor": "Test Owner",
+      "createdAt": "2026-12-20T12:33:51.920Z"
+    },
+    {
+      "id": "act_c6929eb61a454205",
+      "type": "comment",
+      "message": "Moderated comment by Reader Alex → spam",
+      "actor": "Test Owner",
+      "createdAt": "2026-12-20T12:33:51.890Z"
+    },
+    {
+      "id": "act_46763326c0264679",
+      "type": "comment",
+      "message": "Replied to comment by Reader Alex",
+      "actor": "Test Owner",
+      "createdAt": "2026-12-20T12:33:51.882Z"
+    },
+    {
+      "id": "act_e0b15f50057e4406",
+      "type": "comment",
+      "message": "New comment on \"Lifecycle Test Post 1797770013015\" (pending)",
+      "actor": "Reader Alex",
+      "createdAt": "2026-12-20T12:33:51.871Z"
+    },
+    {
+      "id": "act_d07c40e6e528439d",
+      "type": "comment",
+      "message": "New comment on \"Lifecycle Test Post 1797770013015\" (pending)",
+      "actor": "Reader Jane",
+      "createdAt": "2026-12-20T12:33:33.058Z"
+    },
+    {
+      "id": "act_411e6183f2354218",
+      "type": "post",
+      "message": "Updated post \"Lifecycle Test Post 1797770013015\" (published)",
+      "actor": "Test Owner",
+      "createdAt": "2026-12-20T12:33:33.046Z"
+    },
+    {
+      "id": "act_09b4795c462f463f",
+      "type": "post",
+      "message": "Updated post \"Lifecycle Test Post 1797770013015\" (scheduled)",
+      "actor": "Test Owner",
+      "createdAt": "2026-12-20T12:33:33.034Z"
+    },
+    {
+      "id": "act_be48f10c3d7c4d22",
+      "type": "post",
+      "message": "Saved draft \"Lifecycle Test Post 1797770013015\"",
+      "actor": "Test Owner",
+      "createdAt": "2026-12-20T12:33:33.019Z"
+    },
+    {
+      "id": "act_1f2d071ab6d74476",
+      "type": "post",
+      "message": "Saved draft \"Draft Secret Post\"",
+      "actor": "Test Owner",
+      "createdAt": "2026-12-20T12:33:10.268Z"
+    },
+    {
+      "id": "act_d9620e019ea348bd",
+      "type": "user",
+      "message": "Owner account created (owner@journalora.test)",
+      "actor": "Test Owner",
+      "createdAt": "2026-12-20T12:33:10.062Z"
+    }
+  ],
+  "settings": {
+    "siteName": "JOURNALORA",
+    "tagline": "Independent Editorial Journal",
+    "siteDescription": "Independent perspectives across business, technology, culture, health, education, and global affairs.",
+    "contactEmail": "editorial@journalora.com",
+    "location": "Independent Editorial Press",
+    "socialTwitter": "",
+    "socialFacebook": "",
+    "socialLinkedIn": "",
+    "socialInstagram": "",
+    "footerText": "All rights reserved. Independently owned and published.",
+    "aboutHeading": "An independent publication built for deliberate reading.",
+    "aboutBody": "JOURNALORA is an owner-operated digital journal dedicated to clear reporting, reasoned commentary, and lasting essays across business, technology, sports, entertainment, education, lifestyle, health, and travel.\n\nEvery article published here is authored, reviewed, and curated manually by the editorial desk. We prioritize clarity over urgency, depth over noise, and direct accountability to our readers.\n\nYou can edit this About page directly from wp-admin → Pages.",
+    "privacyPolicyBody": "JOURNALORA respects reader privacy and collects only the information necessary to operate the publication.\n\nNewsletter Subscriptions\nWhen you voluntarily subscribe to our newsletter, we store your email address solely to send publication updates. You may request removal at any time via the Contact page.\n\nContact Form Submissions\nMessages sent through the Contact Us page are stored securely for the editorial administrator to read and respond. We do not sell or share contact details with third parties.\n\nCookies & Storage\nPublic reading requires no account and sets no advertising tracking cookies. Article view counts are incremented anonymously to surface popular essays.",
+    "termsBody": "By accessing and reading JOURNALORA, you agree to the following terms.\n\nEditorial Content\nAll published articles, photographs, and essays are the intellectual property of JOURNALORA and their respective authors unless otherwise noted. Brief quotations with clear attribution and a link to the original article are welcome.\n\nAccuracy & Commentary\nContent is provided for informational and editorial purposes. Opinions expressed in essays represent the views of the publication at the time of writing.\n\nExternal Links\nArticles may reference external sources for citation and further reading. JOURNALORA is not responsible for the content or practices of external websites.",
+    "postsPerPage": 12,
+    "timezone": "UTC",
+    "dateFormat": "MMMM D, YYYY"
+  },
+  "seoSettings": {
+    "defaultMetaTitle": "JOURNALORA — Independent Editorial Journal",
+    "defaultMetaDescription": "Independent perspectives across business, technology, culture, health, education, and global affairs on JOURNALORA.",
+    "canonicalBaseUrl": "https://ais-dev-f4bwqtqkqr4lxmibxk4rbl-122383480818.asia-southeast1.run.app",
+    "googleSiteVerification": "",
+    "ogDefaultImage": "/src/assets/images/journalora_masthead_studio_1797767748948.jpg",
+    "twitterHandle": "",
+    "robotsTxtCustom": "",
+    "allowIndexing": true
+  },
+  "appearance": {
+    "themeId": "archival",
+    "accentColor": "#7f1d1d",
+    "showDateRibbon": false,
+    "menuItems": [
+      {
+        "id": "menu_home",
+        "label": "Home",
+        "path": "/",
+        "isExternal": false
+      },
+      {
+        "id": "menu_categories",
+        "label": "Categories",
+        "path": "/categories",
+        "isExternal": false
+      },
+      {
+        "id": "menu_about",
+        "label": "About",
+        "path": "/about",
+        "isExternal": false
+      },
+      {
+        "id": "menu_contact",
+        "label": "Contact",
+        "path": "/contact",
+        "isExternal": false
+      },
+      {
+        "id": "menu_search",
+        "label": "Search",
+        "path": "/search",
+        "isExternal": false
+      }
+    ]
+  },
+  "plugins": {
+    "enableComments": true,
+    "autoApproveComments": false,
+    "enableNewsletter": true,
+    "enableReadingProgress": true,
+    "enableViewCounter": true,
+    "enableSocialSharing": true,
+    "enableSchemaMarkup": true,
+    "enableSitemap": true
+  }
+}

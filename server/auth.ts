@@ -1,9 +1,10 @@
 import crypto from 'crypto';
 import type { NextFunction, Request, Response } from 'express';
 import { getDb, type OwnerRecord } from './store';
+import type { UserRole } from '../src/types';
 
 const SESSION_SECRET = process.env.SESSION_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
-const TOKEN_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+const TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
 
 interface TokenPayload {
   sub: string;
@@ -46,11 +47,11 @@ function sign(data: string): string {
   return crypto.createHmac('sha256', SESSION_SECRET).update(data).digest('base64url');
 }
 
-export function issueToken(owner: OwnerRecord): { token: string; expiresAt: string } {
+export function issueToken(user: OwnerRecord): { token: string; expiresAt: string } {
   const now = Date.now();
   const payload: TokenPayload = {
-    sub: owner.id,
-    pv: owner.passwordVersion,
+    sub: user.id,
+    pv: user.passwordVersion,
     iat: now,
     exp: now + TOKEN_TTL_MS,
   };
@@ -60,6 +61,12 @@ export function issueToken(owner: OwnerRecord): { token: string; expiresAt: stri
     token: `${body}.${signature}`,
     expiresAt: new Date(payload.exp).toISOString(),
   };
+}
+
+export function findAllUsers(): OwnerRecord[] {
+  const db = getDb();
+  if (db.users.length > 0) return db.users;
+  return db.owner ? [db.owner] : [];
 }
 
 export function verifyToken(token: string): OwnerRecord | null {
@@ -86,11 +93,9 @@ export function verifyToken(token: string): OwnerRecord | null {
     return null;
   }
 
-  const db = getDb();
-  const owner = db.owner;
-  if (!owner) return null;
-  if (owner.id !== payload.sub || owner.passwordVersion !== payload.pv) return null;
-  return owner;
+  const users = findAllUsers();
+  const user = users.find((u) => u.id === payload.sub && u.passwordVersion === payload.pv);
+  return user || null;
 }
 
 export function requireAdmin(req: AuthedRequest, res: Response, next: NextFunction): void {
@@ -100,19 +105,32 @@ export function requireAdmin(req: AuthedRequest, res: Response, next: NextFuncti
     return;
   }
   const token = authHeader.slice(7).trim();
-  const owner = verifyToken(token);
-  if (!owner) {
+  const user = verifyToken(token);
+  if (!user) {
     res.status(401).json({ error: 'Invalid or expired session. Please sign in again.' });
     return;
   }
-  req.owner = owner;
+  req.owner = user;
   next();
 }
 
-// Simple in-memory rate limiter for auth endpoints
+export function requireRole(...allowed: UserRole[]) {
+  return (req: AuthedRequest, res: Response, next: NextFunction): void => {
+    if (!req.owner) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (!allowed.includes(req.owner.role)) {
+      res.status(403).json({ error: 'Insufficient permissions for this action.' });
+      return;
+    }
+    next();
+  };
+}
+
 const attempts = new Map<string, { count: number; resetAt: number }>();
 
-export function rateLimitAuth(maxAttempts = 12, windowMs = 10 * 60 * 1000) {
+export function rateLimitAuth(maxAttempts = 15, windowMs = 10 * 60 * 1000) {
   return (req: Request, res: Response, next: NextFunction): void => {
     const key = req.ip || req.socket.remoteAddress || 'unknown';
     const now = Date.now();

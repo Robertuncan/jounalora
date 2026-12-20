@@ -6,17 +6,22 @@ import crypto from 'crypto';
 import multer from 'multer';
 import { createServer as createViteServer } from 'vite';
 import {
+  DB_PATH,
   getDb,
+  logActivity,
   newId,
+  promoteDueScheduledArticles,
   saveDb,
   toPublicOwner,
   UPLOADS_DIR,
 } from './server/store';
 import {
+  findAllUsers,
   hashPassword,
   issueToken,
   rateLimitAuth,
   requireAdmin,
+  requireRole,
   verifyPassword,
   type AuthedRequest,
 } from './server/auth';
@@ -33,20 +38,34 @@ import {
 import {
   generateRobotsTxt,
   generateSitemapXml,
+  getSitemapEntries,
   injectSeoIntoHtml,
 } from './server/seo';
-import type { Article, Category, MediaItem, Tag } from './src/types';
+import type {
+  Article,
+  ArticleComment,
+  ArticleStatus,
+  Category,
+  CommentStatus,
+  MediaItem,
+  PublicThemeId,
+  SitePage,
+  Tag,
+  UserRole,
+} from './src/types';
 
 const PORT = Number(process.env.PORT) || 3000;
 const isProd = process.env.NODE_ENV === 'production';
 
-// Allowed image MIME types & extensions with magic-byte verification
 const ALLOWED_IMAGE_TYPES: Record<string, string> = {
   'image/jpeg': '.jpg',
   'image/png': '.png',
   'image/webp': '.webp',
   'image/gif': '.gif',
 };
+
+const VALID_THEMES: PublicThemeId[] = ['broadsheet', 'archival', 'modern-ink'];
+const VALID_ROLES: UserRole[] = ['owner', 'editor', 'author'];
 
 function matchesImageMagicBytes(filePath: string, mime: string): boolean {
   const fd = fs.openSync(filePath, 'r');
@@ -82,9 +101,7 @@ function matchesImageMagicBytes(filePath: string, mime: string): boolean {
 
 const uploadStorage = multer.diskStorage({
   destination: (_req, _file, cb) => {
-    if (!fs.existsSync(UPLOADS_DIR)) {
-      fs.mkdirSync(UPLOADS_DIR, { recursive: true });
-    }
+    if (!fs.existsSync(UPLOADS_DIR)) fs.mkdirSync(UPLOADS_DIR, { recursive: true });
     cb(null, UPLOADS_DIR);
   },
   filename: (_req, file, cb) => {
@@ -95,7 +112,7 @@ const uploadStorage = multer.diskStorage({
 
 const upload = multer({
   storage: uploadStorage,
-  limits: { fileSize: 8 * 1024 * 1024 }, // 8 MB max
+  limits: { fileSize: 8 * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
     if (!ALLOWED_IMAGE_TYPES[file.mimetype]) {
       cb(new Error('Only JPEG, PNG, WebP, and GIF images are supported.'));
@@ -109,24 +126,62 @@ function hydrateArticle(article: Article): Article {
   const db = getDb();
   const category = db.categories.find((c) => c.id === article.categoryId) || null;
   const tags = db.tags.filter((t) => article.tagIds.includes(t.id));
-  return { ...article, category, tags };
+  const commentCount = db.comments.filter((c) => c.articleId === article.id && c.status === 'approved').length;
+  return { ...article, category, tags, commentCount };
+}
+
+function hydrateComment(comment: ArticleComment): ArticleComment {
+  const db = getDb();
+  const article = db.articles.find((a) => a.id === comment.articleId);
+  return {
+    ...comment,
+    articleTitle: article?.title || 'Deleted Post',
+    articleSlug: article?.slug || '',
+  };
 }
 
 function uniqueSlug(baseInput: string, existingSlugs: Set<string>, fallback = 'item'): string {
   const base = slugify(baseInput) || fallback;
   if (!existingSlugs.has(base)) return base;
   let counter = 2;
-  while (existingSlugs.has(`${base}-${counter}`)) {
-    counter += 1;
-  }
+  while (existingSlugs.has(`${base}-${counter}`)) counter += 1;
   return `${base}-${counter}`;
+}
+
+function parseArticleStatus(raw: unknown, scheduledForRaw: unknown): { status: ArticleStatus; scheduledFor: string | null } {
+  if (raw === 'scheduled' && typeof scheduledForRaw === 'string' && scheduledForRaw.trim()) {
+    const d = new Date(scheduledForRaw);
+    if (!Number.isNaN(d.getTime())) {
+      if (d.getTime() <= Date.now()) {
+        return { status: 'published', scheduledFor: null };
+      }
+      return { status: 'scheduled', scheduledFor: d.toISOString() };
+    }
+  }
+  if (raw === 'published') return { status: 'published', scheduledFor: null };
+  return { status: 'draft', scheduledFor: null };
+}
+
+function sanitizeMenuPath(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '/';
+  if (trimmed.startsWith('/')) {
+    if (trimmed.startsWith('//') || trimmed.includes('..')) return '/';
+    return trimmed.slice(0, 200);
+  }
+  return sanitizeExternalUrl(trimmed) || '/';
+}
+
+function sanitizeAccentHex(raw: unknown): string {
+  if (typeof raw !== 'string') return '#1E3A8A';
+  const trimmed = raw.trim();
+  return /^#[0-9a-fA-F]{6}$/.test(trimmed) ? trimmed : '#1E3A8A';
 }
 
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
 
-  // Baseline security headers (avoid X-Frame-Options so preview iframe functions cleanly)
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
@@ -134,12 +189,16 @@ async function startServer() {
     next();
   });
 
-  app.use(express.json({ limit: '2mb' }));
+  app.use(express.json({ limit: '3mb' }));
 
-  // Initialize DB file early
   getDb();
+  await promoteDueScheduledArticles();
+  const scheduler = setInterval(() => {
+    promoteDueScheduledArticles().catch(() => {});
+  }, 30_000);
+  scheduler.unref?.();
 
-  // Safe uploaded media serving with path-traversal protection
+  // Safe media file serving
   app.get('/uploads/:filename', (req, res) => {
     const rawName = String(req.params.filename || '');
     if (!/^[a-zA-Z0-9._-]+$/.test(rawName)) {
@@ -156,39 +215,42 @@ async function startServer() {
     res.sendFile(resolved);
   });
 
-  // Dynamic SEO endpoints
-  app.get('/sitemap.xml', (req, res) => {
+  // Dynamic XML sitemap & robots.txt
+  app.get('/sitemap.xml', async (req, res) => {
+    await promoteDueScheduledArticles();
+    const db = getDb();
+    if (!db.plugins.enableSitemap) {
+      res.status(404).send('Sitemap plugin is disabled in wp-admin → Plugins.');
+      return;
+    }
     res.setHeader('Content-Type', 'application/xml; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-cache');
-    res.send(generateSitemapXml(req));
+    res.setHeader('Cache-Control', 'no-cache, max-age=0');
+    res.status(200).send(generateSitemapXml(req));
   });
 
   app.get('/robots.txt', (req, res) => {
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-cache');
-    res.send(generateRobotsTxt(req));
+    res.setHeader('Cache-Control', 'no-cache, max-age=0');
+    res.status(200).send(generateRobotsTxt(req));
   });
 
   // =========================================================================
   // AUTH ROUTES
   // =========================================================================
-
   app.get('/api/auth/status', (_req, res) => {
     const db = getDb();
-    res.json({ setupRequired: db.owner === null });
+    res.json({ setupRequired: db.owner === null && db.users.length === 0 });
   });
 
   app.post('/api/auth/setup', rateLimitAuth(15), async (req, res) => {
     const db = getDb();
-    if (db.owner !== null) {
+    if (db.owner !== null || db.users.length > 0) {
       res.status(409).json({ error: 'Owner account has already been configured. Please sign in.' });
       return;
     }
-
     const name = sanitizePlainText(req.body?.name, 100);
     const email = sanitizePlainText(req.body?.email, 254).toLowerCase();
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
-
     if (!name || name.length < 2) {
       res.status(400).json({ error: 'Please provide your display name (at least 2 characters).' });
       return;
@@ -205,7 +267,7 @@ async function startServer() {
     const { hash, salt } = await hashPassword(password);
     const now = new Date().toISOString();
     const owner = {
-      id: newId('own'),
+      id: newId('usr'),
       name,
       email,
       bio: 'Owner and Chief Editor at JOURNALORA.',
@@ -217,45 +279,39 @@ async function startServer() {
       createdAt: now,
       updatedAt: now,
     };
-
     db.owner = owner;
+    db.users = [owner];
+    logActivity(db, 'user', `Owner account created (${owner.email})`, owner.name);
     await saveDb(db);
     const { token, expiresAt } = issueToken(owner);
-    res.status(201).json({
-      token,
-      expiresAt,
-      owner: toPublicOwner(owner),
-    });
+    res.status(201).json({ token, expiresAt, owner: toPublicOwner(owner) });
   });
 
   app.post('/api/auth/login', rateLimitAuth(15), async (req, res) => {
-    const db = getDb();
-    if (!db.owner) {
+    const users = findAllUsers();
+    if (users.length === 0) {
       res.status(400).json({ error: 'Owner account has not been created yet. Complete initial setup first.' });
       return;
     }
-
     const email = sanitizePlainText(req.body?.email, 254).toLowerCase();
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
-
     if (!email || !password) {
       res.status(400).json({ error: 'Email and password are required.' });
       return;
     }
 
-    const emailMatches = email === db.owner.email.toLowerCase();
-    const passwordMatches = await verifyPassword(password, db.owner.passwordSalt, db.owner.passwordHash);
-    if (!emailMatches || !passwordMatches) {
+    const matched = users.find((u) => u.email.toLowerCase() === email);
+    if (!matched) {
       res.status(401).json({ error: 'Invalid email or password.' });
       return;
     }
-
-    const { token, expiresAt } = issueToken(db.owner);
-    res.json({
-      token,
-      expiresAt,
-      owner: toPublicOwner(db.owner),
-    });
+    const ok = await verifyPassword(password, matched.passwordSalt, matched.passwordHash);
+    if (!ok) {
+      res.status(401).json({ error: 'Invalid email or password.' });
+      return;
+    }
+    const { token, expiresAt } = issueToken(matched);
+    res.json({ token, expiresAt, owner: toPublicOwner(matched) });
   });
 
   app.get('/api/auth/me', requireAdmin, (req: AuthedRequest, res) => {
@@ -265,18 +321,15 @@ async function startServer() {
   // =========================================================================
   // PUBLIC API ROUTES (strictly published content only)
   // =========================================================================
-
-  app.get('/api/public/bootstrap', (_req, res) => {
+  app.get('/api/public/bootstrap', async (_req, res) => {
+    await promoteDueScheduledArticles();
     const db = getDb();
     const published = db.articles.filter((a) => a.status === 'published');
     const countsByCat = new Map<string, number>();
     const countsByTag = new Map<string, number>();
-
     for (const a of published) {
       countsByCat.set(a.categoryId, (countsByCat.get(a.categoryId) || 0) + 1);
-      for (const tid of a.tagIds) {
-        countsByTag.set(tid, (countsByTag.get(tid) || 0) + 1);
-      }
+      for (const tid of a.tagIds) countsByTag.set(tid, (countsByTag.get(tid) || 0) + 1);
     }
 
     const sortedByDate = [...published].sort((a, b) =>
@@ -292,8 +345,11 @@ async function startServer() {
     res.json({
       settings: db.settings,
       seo: db.seoSettings,
+      appearance: db.appearance,
+      plugins: db.plugins,
       categories: db.categories.map((c) => ({ ...c, articleCount: countsByCat.get(c.id) || 0 })),
       tags: db.tags.map((t) => ({ ...t, articleCount: countsByTag.get(t.id) || 0 })),
+      pages: db.pages.filter((p) => p.status === 'published'),
       featuredArticles: featured,
       latestArticles: latest,
       popularArticles: popular,
@@ -302,7 +358,19 @@ async function startServer() {
     });
   });
 
-  app.get('/api/public/articles', (req, res) => {
+  app.get('/api/public/pages/:slug', (req, res) => {
+    const db = getDb();
+    const slug = sanitizePlainText(req.params.slug, 140);
+    const page = db.pages.find((p) => p.slug === slug && p.status === 'published');
+    if (!page) {
+      res.status(404).json({ error: 'Page not found.' });
+      return;
+    }
+    res.json({ page });
+  });
+
+  app.get('/api/public/articles', async (req, res) => {
+    await promoteDueScheduledArticles();
     const db = getDb();
     const search = sanitizePlainText(req.query.search, 120).toLowerCase();
     const categorySlug = sanitizePlainText(req.query.category, 120);
@@ -313,7 +381,6 @@ async function startServer() {
     const limit = Math.min(50, Math.max(1, Number(req.query.limit) || db.settings.postsPerPage || 12));
 
     let items = db.articles.filter((a) => a.status === 'published');
-
     if (categorySlug) {
       const cat = db.categories.find((c) => c.slug === categorySlug);
       items = cat ? items.filter((a) => a.categoryId === cat.id) : [];
@@ -322,9 +389,7 @@ async function startServer() {
       const tag = db.tags.find((t) => t.slug === tagSlug);
       items = tag ? items.filter((a) => a.tagIds.includes(tag.id)) : [];
     }
-    if (featuredOnly) {
-      items = items.filter((a) => a.isFeatured);
-    }
+    if (featuredOnly) items = items.filter((a) => a.isFeatured);
     if (search) {
       items = items.filter((a) => {
         const text = `${a.title} ${a.excerpt} ${a.focusKeyword} ${stripHtml(a.contentHtml)}`.toLowerCase();
@@ -340,12 +405,17 @@ async function startServer() {
 
     const total = items.length;
     const start = (page - 1) * limit;
-    const paginated = items.slice(start, start + limit).map(hydrateArticle);
-
-    res.json({ articles: paginated, total, page, limit, totalPages: Math.max(1, Math.ceil(total / limit)) });
+    res.json({
+      articles: items.slice(start, start + limit).map(hydrateArticle),
+      total,
+      page,
+      limit,
+      totalPages: Math.max(1, Math.ceil(total / limit)),
+    });
   });
 
   app.get('/api/public/articles/:slug', async (req, res) => {
+    await promoteDueScheduledArticles();
     const db = getDb();
     const slug = sanitizePlainText(req.params.slug, 140);
     const article = db.articles.find((a) => a.slug === slug && a.status === 'published');
@@ -354,8 +424,7 @@ async function startServer() {
       return;
     }
 
-    // Increment view count when reader loads article (skip prefetch via query param if needed)
-    if (req.query.track !== 'false') {
+    if (req.query.track !== 'false' && db.plugins.enableViewCounter) {
       article.viewCount += 1;
       await saveDb(db);
     }
@@ -365,33 +434,82 @@ async function startServer() {
       .map((a) => {
         let score = 0;
         if (a.categoryId === article.categoryId) score += 3;
-        const sharedTags = a.tagIds.filter((t) => article.tagIds.includes(t)).length;
-        score += sharedTags * 2;
+        score += a.tagIds.filter((t) => article.tagIds.includes(t)).length * 2;
         return { a, score };
       })
       .sort((x, y) => y.score - x.score || (y.a.publishedAt || '').localeCompare(x.a.publishedAt || ''))
       .slice(0, 3)
       .map((entry) => hydrateArticle(entry.a));
 
-    res.json({ article: hydrateArticle(article), relatedArticles: related });
+    const comments = db.plugins.enableComments
+      ? db.comments
+          .filter((c) => c.articleId === article.id && c.status === 'approved')
+          .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+          .map(({ authorEmail: _omit, ...safe }) => safe)
+      : [];
+
+    res.json({ article: hydrateArticle(article), relatedArticles: related, comments });
+  });
+
+  app.post('/api/public/articles/:slug/comments', async (req, res) => {
+    const db = getDb();
+    if (!db.plugins.enableComments) {
+      res.status(403).json({ error: 'Comments are currently disabled.' });
+      return;
+    }
+    const slug = sanitizePlainText(req.params.slug, 140);
+    const article = db.articles.find((a) => a.slug === slug && a.status === 'published');
+    if (!article) {
+      res.status(404).json({ error: 'Article not found.' });
+      return;
+    }
+    const authorName = sanitizePlainText(req.body?.authorName, 80);
+    const authorEmail = sanitizePlainText(req.body?.authorEmail, 254).toLowerCase();
+    const content = sanitizePlainText(req.body?.content, 2000);
+    if (!authorName || !isValidEmail(authorEmail) || content.length < 3) {
+      res.status(400).json({ error: 'Please provide your name, valid email, and comment.' });
+      return;
+    }
+    const status: CommentStatus = db.plugins.autoApproveComments ? 'approved' : 'pending';
+    const comment: ArticleComment = {
+      id: newId('cmt'),
+      articleId: article.id,
+      authorName,
+      authorEmail,
+      content,
+      status,
+      parentId: null,
+      isAdminReply: false,
+      createdAt: new Date().toISOString(),
+    };
+    db.comments.unshift(comment);
+    logActivity(db, 'comment', `New comment on "${article.title}" (${status})`, authorName);
+    await saveDb(db);
+    res.status(201).json({
+      message:
+        status === 'approved'
+          ? 'Your comment has been published.'
+          : 'Your comment is awaiting moderation by the editor.',
+      comment: { ...comment, authorEmail: undefined },
+    });
   });
 
   app.post('/api/public/newsletter', async (req, res) => {
+    const db = getDb();
+    if (!db.plugins.enableNewsletter) {
+      res.status(403).json({ error: 'Newsletter subscriptions are currently disabled.' });
+      return;
+    }
     const email = sanitizePlainText(req.body?.email, 254).toLowerCase();
     if (!isValidEmail(email)) {
       res.status(400).json({ error: 'Please enter a valid email address.' });
       return;
     }
-    const db = getDb();
     if (db.subscribers.some((s) => s.email === email)) {
       res.json({ message: 'You are already subscribed to JOURNALORA dispatches.' });
       return;
     }
-    db.subscribers.unshift({
-      id: newId('sub'),
-      email,
-      subscribedAt: new Date().toISOString(),
-    });
+    db.subscribers.unshift({ id: newId('sub'), email, subscribedAt: new Date().toISOString() });
     await saveDb(db);
     res.status(201).json({ message: 'Thank you for subscribing to JOURNALORA.' });
   });
@@ -401,7 +519,6 @@ async function startServer() {
     const email = sanitizePlainText(req.body?.email, 254).toLowerCase();
     const subject = sanitizePlainText(req.body?.subject, 160);
     const message = sanitizePlainText(req.body?.message, 4000);
-
     if (!name || !isValidEmail(email) || !subject || message.length < 10) {
       res.status(400).json({ error: 'Please complete all fields (message must be at least 10 characters).' });
       return;
@@ -416,6 +533,7 @@ async function startServer() {
       read: false,
       createdAt: new Date().toISOString(),
     });
+    logActivity(db, 'comment', `Contact message received: "${subject}"`, name);
     await saveDb(db);
     res.status(201).json({ message: 'Your message has been delivered to the editorial desk.' });
   });
@@ -423,55 +541,101 @@ async function startServer() {
   // =========================================================================
   // PROTECTED ADMIN ROUTES
   // =========================================================================
-
-  app.get('/api/admin/overview', requireAdmin, (_req, res) => {
+  app.get('/api/admin/overview', requireAdmin, async (_req, res) => {
+    await promoteDueScheduledArticles();
     const db = getDb();
     const published = db.articles.filter((a) => a.status === 'published');
     const drafts = db.articles.filter((a) => a.status === 'draft');
+    const scheduled = db.articles.filter((a) => a.status === 'scheduled');
     const totalViews = db.articles.reduce((sum, a) => sum + (a.viewCount || 0), 0);
+
     const recentArticles = [...db.articles]
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
       .slice(0, 6)
       .map(hydrateArticle);
 
+    const scheduledArticles = [...scheduled]
+      .sort((a, b) => (a.scheduledFor || '').localeCompare(b.scheduledFor || ''))
+      .slice(0, 5)
+      .map(hydrateArticle);
+
+    const recentComments = [...db.comments]
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, 5)
+      .map(hydrateComment);
+
+    const categoryStats = db.categories.map((c) => ({
+      id: c.id,
+      name: c.name,
+      count: published.filter((a) => a.categoryId === c.id).length,
+    }));
+
+    // Build last 6 months publishing statistics from real DB dates
+    const now = new Date();
+    const monthlyPublishing: Array<{ label: string; published: number; drafts: number }> = [];
+    for (let i = 5; i >= 0; i -= 1) {
+      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      const y = d.getFullYear();
+      const m = d.getMonth();
+      const label = d.toLocaleDateString('en-US', { month: 'short' });
+      let pubCount = 0;
+      let draftCount = 0;
+      for (const a of db.articles) {
+        const ref = new Date(a.status === 'published' && a.publishedAt ? a.publishedAt : a.createdAt);
+        if (ref.getFullYear() === y && ref.getMonth() === m) {
+          if (a.status === 'published') pubCount += 1;
+          else draftCount += 1;
+        }
+      }
+      monthlyPublishing.push({ label, published: pubCount, drafts: draftCount });
+    }
+
     res.json({
       totalPublished: published.length,
       totalDrafts: drafts.length,
+      totalScheduled: scheduled.length,
       totalArticles: db.articles.length,
+      totalPages: db.pages.length,
+      publishedPages: db.pages.filter((p) => p.status === 'published').length,
       totalCategories: db.categories.length,
       totalTags: db.tags.length,
       totalMedia: db.media.length,
       totalSubscribers: db.subscribers.length,
       unreadMessages: db.contactMessages.filter((m) => !m.read).length,
+      pendingComments: db.comments.filter((c) => c.status === 'pending').length,
+      approvedComments: db.comments.filter((c) => c.status === 'approved').length,
+      totalComments: db.comments.length,
       totalViews,
       recentArticles,
+      recentComments,
+      scheduledArticles,
+      categoryStats,
+      monthlyPublishing,
+      activity: db.activity.slice(0, 12),
     });
   });
 
   // --- Articles ---
-  app.get('/api/admin/articles', requireAdmin, (req, res) => {
+  app.get('/api/admin/articles', requireAdmin, async (req, res) => {
+    await promoteDueScheduledArticles();
     const db = getDb();
-    const status = req.query.status === 'published' || req.query.status === 'draft' ? req.query.status : 'all';
+    const statusFilter =
+      req.query.status === 'published' || req.query.status === 'draft' || req.query.status === 'scheduled'
+        ? req.query.status
+        : 'all';
     const search = sanitizePlainText(req.query.search, 120).toLowerCase();
     const categoryId = sanitizePlainText(req.query.categoryId, 80);
 
     let items = [...db.articles];
-    if (status !== 'all') {
-      items = items.filter((a) => a.status === status);
-    }
-    if (categoryId) {
-      items = items.filter((a) => a.categoryId === categoryId);
-    }
-    if (search) {
-      items = items.filter((a) => `${a.title} ${a.slug} ${a.excerpt}`.toLowerCase().includes(search));
-    }
+    if (statusFilter !== 'all') items = items.filter((a) => a.status === statusFilter);
+    if (categoryId) items = items.filter((a) => a.categoryId === categoryId);
+    if (search) items = items.filter((a) => `${a.title} ${a.slug} ${a.excerpt}`.toLowerCase().includes(search));
     items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     res.json({ articles: items.map(hydrateArticle) });
   });
 
   app.get('/api/admin/articles/:id', requireAdmin, (req, res) => {
-    const db = getDb();
-    const article = db.articles.find((a) => a.id === req.params.id);
+    const article = getDb().articles.find((a) => a.id === req.params.id);
     if (!article) {
       res.status(404).json({ error: 'Article not found.' });
       return;
@@ -486,12 +650,9 @@ async function startServer() {
       res.status(400).json({ error: 'Article title is required.' });
       return;
     }
+    const contentHtml = sanitizeRichText(typeof req.body?.contentHtml === 'string' ? req.body.contentHtml : '');
+    const { status, scheduledFor } = parseArticleStatus(req.body?.status, req.body?.scheduledFor);
 
-    const rawContent = typeof req.body?.contentHtml === 'string' ? req.body.contentHtml : '';
-    const contentHtml = sanitizeRichText(rawContent);
-    const status = req.body?.status === 'published' ? 'published' : 'draft';
-
-    // Guard against accidental double-submission duplicate articles
     const recentDup = db.articles.find(
       (a) =>
         a.title.toLowerCase() === title.toLowerCase() &&
@@ -504,33 +665,26 @@ async function startServer() {
     }
 
     const existingSlugs = new Set(db.articles.map((a) => a.slug));
-    const slugInput = sanitizePlainText(req.body?.slug, 140) || title;
-    const slug = uniqueSlug(slugInput, existingSlugs, 'article');
-
+    const slug = uniqueSlug(sanitizePlainText(req.body?.slug, 140) || title, existingSlugs, 'post');
     const requestedCatId = sanitizePlainText(req.body?.categoryId, 80);
     const validCategory = db.categories.find((c) => c.id === requestedCatId) || db.categories[0];
-
-    const rawTagIds = Array.isArray(req.body?.tagIds) ? req.body.tagIds : [];
-    const tagIds = rawTagIds
+    const tagIds = (Array.isArray(req.body?.tagIds) ? req.body.tagIds : [])
       .filter((id: unknown): id is string => typeof id === 'string')
       .filter((id: string) => db.tags.some((t) => t.id === id));
 
     const now = new Date().toISOString();
-    const excerpt =
-      sanitizePlainText(req.body?.excerpt, 500) ||
-      stripHtml(contentHtml).slice(0, 220);
-
     const article: Article = {
       id: newId('art'),
       title,
       slug,
-      excerpt,
+      excerpt: sanitizePlainText(req.body?.excerpt, 500) || stripHtml(contentHtml).slice(0, 220),
       contentHtml,
       featuredImage: sanitizeImageUrl(req.body?.featuredImage || ''),
       featuredImageAlt: sanitizePlainText(req.body?.featuredImageAlt, 240),
       categoryId: validCategory ? validCategory.id : '',
       tagIds: Array.from(new Set(tagIds)),
       status,
+      scheduledFor,
       isFeatured: Boolean(req.body?.isFeatured),
       viewCount: 0,
       readTimeMinutes: calculateReadTime(contentHtml),
@@ -544,6 +698,16 @@ async function startServer() {
     };
 
     db.articles.unshift(article);
+    logActivity(
+      db,
+      'post',
+      status === 'published'
+        ? `Published post "${article.title}"`
+        : status === 'scheduled'
+          ? `Scheduled post "${article.title}"`
+          : `Saved draft "${article.title}"`,
+      req.owner!.name
+    );
     await saveDb(db);
     res.status(201).json({ article: hydrateArticle(article) });
   });
@@ -555,20 +719,19 @@ async function startServer() {
       res.status(404).json({ error: 'Article not found.' });
       return;
     }
-
     const current = db.articles[idx];
     const title = sanitizePlainText(req.body?.title, 220) || current.title;
-    const rawContent = typeof req.body?.contentHtml === 'string' ? req.body.contentHtml : current.contentHtml;
-    const contentHtml = sanitizeRichText(rawContent);
+    const contentHtml = sanitizeRichText(
+      typeof req.body?.contentHtml === 'string' ? req.body.contentHtml : current.contentHtml
+    );
+    const { status, scheduledFor } =
+      req.body?.status !== undefined
+        ? parseArticleStatus(req.body.status, req.body?.scheduledFor ?? current.scheduledFor)
+        : { status: current.status, scheduledFor: current.scheduledFor };
 
-    const status = req.body?.status === 'published' ? 'published' : req.body?.status === 'draft' ? 'draft' : current.status;
     const otherSlugs = new Set(db.articles.filter((a) => a.id !== current.id).map((a) => a.slug));
-    const slugInput = sanitizePlainText(req.body?.slug, 140) || current.slug || title;
-    const slug = uniqueSlug(slugInput, otherSlugs, 'article');
-
-    const requestedCatId = sanitizePlainText(req.body?.categoryId, 80);
-    const validCategory = db.categories.find((c) => c.id === requestedCatId);
-
+    const slug = uniqueSlug(sanitizePlainText(req.body?.slug, 140) || current.slug || title, otherSlugs, 'post');
+    const validCategory = db.categories.find((c) => c.id === sanitizePlainText(req.body?.categoryId, 80));
     const rawTagIds = Array.isArray(req.body?.tagIds) ? req.body.tagIds : current.tagIds;
     const tagIds = rawTagIds
       .filter((id: unknown): id is string => typeof id === 'string')
@@ -579,10 +742,7 @@ async function startServer() {
       ...current,
       title,
       slug,
-      excerpt:
-        req.body?.excerpt !== undefined
-          ? sanitizePlainText(req.body.excerpt, 500)
-          : current.excerpt,
+      excerpt: req.body?.excerpt !== undefined ? sanitizePlainText(req.body.excerpt, 500) : current.excerpt,
       contentHtml,
       featuredImage:
         req.body?.featuredImage !== undefined
@@ -595,55 +755,224 @@ async function startServer() {
       categoryId: validCategory ? validCategory.id : current.categoryId,
       tagIds: Array.from(new Set(tagIds)),
       status,
+      scheduledFor,
       isFeatured: req.body?.isFeatured !== undefined ? Boolean(req.body.isFeatured) : current.isFeatured,
       readTimeMinutes: calculateReadTime(contentHtml),
-      seoTitle:
-        req.body?.seoTitle !== undefined ? sanitizePlainText(req.body.seoTitle, 160) : current.seoTitle,
+      seoTitle: req.body?.seoTitle !== undefined ? sanitizePlainText(req.body.seoTitle, 160) : current.seoTitle,
       metaDescription:
         req.body?.metaDescription !== undefined
           ? sanitizePlainText(req.body.metaDescription, 320)
           : current.metaDescription,
       focusKeyword:
-        req.body?.focusKeyword !== undefined
-          ? sanitizePlainText(req.body.focusKeyword, 100)
-          : current.focusKeyword,
+        req.body?.focusKeyword !== undefined ? sanitizePlainText(req.body.focusKeyword, 100) : current.focusKeyword,
       authorName:
         req.body?.authorName !== undefined
           ? sanitizePlainText(req.body.authorName, 100) || req.owner!.name
           : current.authorName,
-      publishedAt:
-        status === 'published' ? current.publishedAt || now : null,
+      publishedAt: status === 'published' ? current.publishedAt || now : null,
       updatedAt: now,
     };
 
     db.articles[idx] = updated;
+    logActivity(db, 'post', `Updated post "${updated.title}" (${updated.status})`, req.owner!.name);
     await saveDb(db);
     res.json({ article: hydrateArticle(updated) });
   });
 
-  app.patch('/api/admin/articles/:id/status', requireAdmin, async (req, res) => {
+  app.patch('/api/admin/articles/:id/status', requireAdmin, async (req: AuthedRequest, res) => {
     const db = getDb();
     const article = db.articles.find((a) => a.id === req.params.id);
     if (!article) {
       res.status(404).json({ error: 'Article not found.' });
       return;
     }
-    const status = req.body?.status === 'published' ? 'published' : 'draft';
+    const { status, scheduledFor } = parseArticleStatus(req.body?.status, req.body?.scheduledFor);
     article.status = status;
+    article.scheduledFor = scheduledFor;
     article.publishedAt = status === 'published' ? article.publishedAt || new Date().toISOString() : null;
     article.updatedAt = new Date().toISOString();
+    logActivity(db, 'post', `Changed status of "${article.title}" to ${status}`, req.owner!.name);
     await saveDb(db);
     res.json({ article: hydrateArticle(article) });
   });
 
-  app.delete('/api/admin/articles/:id', requireAdmin, async (req, res) => {
+  app.delete('/api/admin/articles/:id', requireAdmin, async (req: AuthedRequest, res) => {
     const db = getDb();
     const idx = db.articles.findIndex((a) => a.id === req.params.id);
     if (idx === -1) {
       res.status(404).json({ error: 'Article not found.' });
       return;
     }
-    db.articles.splice(idx, 1);
+    const [removed] = db.articles.splice(idx, 1);
+    db.comments = db.comments.filter((c) => c.articleId !== removed.id);
+    logActivity(db, 'post', `Deleted post "${removed.title}"`, req.owner!.name);
+    await saveDb(db);
+    res.json({ ok: true });
+  });
+
+  // --- Pages ---
+  app.get('/api/admin/pages', requireAdmin, (_req, res) => {
+    const pages = [...getDb().pages].sort((a, b) => Number(b.isSystem) - Number(a.isSystem) || a.title.localeCompare(b.title));
+    res.json({ pages });
+  });
+
+  app.get('/api/admin/pages/:id', requireAdmin, (req, res) => {
+    const page = getDb().pages.find((p) => p.id === req.params.id);
+    if (!page) {
+      res.status(404).json({ error: 'Page not found.' });
+      return;
+    }
+    res.json({ page });
+  });
+
+  app.post('/api/admin/pages', requireAdmin, async (req: AuthedRequest, res) => {
+    const db = getDb();
+    const title = sanitizePlainText(req.body?.title, 160);
+    if (!title) {
+      res.status(400).json({ error: 'Page title is required.' });
+      return;
+    }
+    const contentHtml = sanitizeRichText(typeof req.body?.contentHtml === 'string' ? req.body.contentHtml : '');
+    const existingSlugs = new Set(db.pages.map((p) => p.slug));
+    const slug = uniqueSlug(sanitizePlainText(req.body?.slug, 120) || title, existingSlugs, 'page');
+    const now = new Date().toISOString();
+    const page: SitePage = {
+      id: newId('page'),
+      title,
+      slug,
+      contentHtml,
+      excerpt: sanitizePlainText(req.body?.excerpt, 300),
+      status: req.body?.status === 'draft' ? 'draft' : 'published',
+      isSystem: false,
+      seoTitle: sanitizePlainText(req.body?.seoTitle, 160),
+      metaDescription: sanitizePlainText(req.body?.metaDescription, 320),
+      authorName: req.owner!.name,
+      createdAt: now,
+      updatedAt: now,
+    };
+    db.pages.push(page);
+    logActivity(db, 'page', `Created page "${page.title}"`, req.owner!.name);
+    await saveDb(db);
+    res.status(201).json({ page });
+  });
+
+  app.put('/api/admin/pages/:id', requireAdmin, async (req: AuthedRequest, res) => {
+    const db = getDb();
+    const page = db.pages.find((p) => p.id === req.params.id);
+    if (!page) {
+      res.status(404).json({ error: 'Page not found.' });
+      return;
+    }
+    page.title = sanitizePlainText(req.body?.title, 160) || page.title;
+    if (!page.isSystem) {
+      const otherSlugs = new Set(db.pages.filter((p) => p.id !== page.id).map((p) => p.slug));
+      page.slug = uniqueSlug(sanitizePlainText(req.body?.slug, 120) || page.slug, otherSlugs, 'page');
+    }
+    if (typeof req.body?.contentHtml === 'string') {
+      page.contentHtml = sanitizeRichText(req.body.contentHtml);
+    }
+    if (req.body?.excerpt !== undefined) page.excerpt = sanitizePlainText(req.body.excerpt, 300);
+    if (req.body?.status === 'draft' || req.body?.status === 'published') page.status = req.body.status;
+    if (req.body?.seoTitle !== undefined) page.seoTitle = sanitizePlainText(req.body.seoTitle, 160);
+    if (req.body?.metaDescription !== undefined) page.metaDescription = sanitizePlainText(req.body.metaDescription, 320);
+    page.updatedAt = new Date().toISOString();
+
+    // Sync system page edits back into settings fields for unified presentation
+    if (page.systemKey === 'about') {
+      db.settings.aboutHeading = page.excerpt || db.settings.aboutHeading;
+      db.settings.aboutBody = stripHtml(page.contentHtml);
+    } else if (page.systemKey === 'privacy-policy') {
+      db.settings.privacyPolicyBody = stripHtml(page.contentHtml);
+    } else if (page.systemKey === 'terms') {
+      db.settings.termsBody = stripHtml(page.contentHtml);
+    }
+
+    logActivity(db, 'page', `Updated page "${page.title}"`, req.owner!.name);
+    await saveDb(db);
+    res.json({ page });
+  });
+
+  app.delete('/api/admin/pages/:id', requireAdmin, async (req: AuthedRequest, res) => {
+    const db = getDb();
+    const idx = db.pages.findIndex((p) => p.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Page not found.' });
+      return;
+    }
+    if (db.pages[idx].isSystem) {
+      res.status(400).json({ error: 'Core system pages (About, Contact, Privacy, Terms) cannot be deleted.' });
+      return;
+    }
+    const [removed] = db.pages.splice(idx, 1);
+    logActivity(db, 'page', `Deleted page "${removed.title}"`, req.owner!.name);
+    await saveDb(db);
+    res.json({ ok: true });
+  });
+
+  // --- Comments ---
+  app.get('/api/admin/comments', requireAdmin, (req, res) => {
+    const db = getDb();
+    const statusFilter =
+      req.query.status === 'pending' ||
+      req.query.status === 'approved' ||
+      req.query.status === 'spam' ||
+      req.query.status === 'trash'
+        ? req.query.status
+        : 'all';
+    let items = [...db.comments];
+    if (statusFilter !== 'all') items = items.filter((c) => c.status === statusFilter);
+    items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    res.json({ comments: items.map(hydrateComment) });
+  });
+
+  app.patch('/api/admin/comments/:id', requireAdmin, async (req: AuthedRequest, res) => {
+    const db = getDb();
+    const c = db.comments.find((item) => item.id === req.params.id);
+    if (!c) {
+      res.status(404).json({ error: 'Comment not found.' });
+      return;
+    }
+    if (['pending', 'approved', 'spam', 'trash'].includes(req.body?.status)) {
+      c.status = req.body.status as CommentStatus;
+    }
+    logActivity(db, 'comment', `Moderated comment by ${c.authorName} → ${c.status}`, req.owner!.name);
+    await saveDb(db);
+    res.json({ comment: hydrateComment(c) });
+  });
+
+  app.post('/api/admin/comments/:id/reply', requireAdmin, async (req: AuthedRequest, res) => {
+    const db = getDb();
+    const parent = db.comments.find((item) => item.id === req.params.id);
+    if (!parent) {
+      res.status(404).json({ error: 'Parent comment not found.' });
+      return;
+    }
+    const content = sanitizePlainText(req.body?.content, 2000);
+    if (!content) {
+      res.status(400).json({ error: 'Reply content is required.' });
+      return;
+    }
+    const reply: ArticleComment = {
+      id: newId('cmt'),
+      articleId: parent.articleId,
+      authorName: req.owner!.name,
+      authorEmail: req.owner!.email,
+      content,
+      status: 'approved',
+      parentId: parent.id,
+      isAdminReply: true,
+      createdAt: new Date().toISOString(),
+    };
+    parent.status = 'approved';
+    db.comments.unshift(reply);
+    logActivity(db, 'comment', `Replied to comment by ${parent.authorName}`, req.owner!.name);
+    await saveDb(db);
+    res.status(201).json({ comment: hydrateComment(reply) });
+  });
+
+  app.delete('/api/admin/comments/:id', requireAdmin, async (req, res) => {
+    const db = getDb();
+    db.comments = db.comments.filter((c) => c.id !== req.params.id && c.parentId !== req.params.id);
     await saveDb(db);
     res.json({ ok: true });
   });
@@ -652,23 +981,18 @@ async function startServer() {
   app.get('/api/admin/categories', requireAdmin, (_req, res) => {
     const db = getDb();
     const counts = new Map<string, number>();
-    for (const a of db.articles) {
-      counts.set(a.categoryId, (counts.get(a.categoryId) || 0) + 1);
-    }
-    res.json({
-      categories: db.categories.map((c) => ({ ...c, articleCount: counts.get(c.id) || 0 })),
-    });
+    for (const a of db.articles) counts.set(a.categoryId, (counts.get(a.categoryId) || 0) + 1);
+    res.json({ categories: db.categories.map((c) => ({ ...c, articleCount: counts.get(c.id) || 0 })) });
   });
 
-  app.post('/api/admin/categories', requireAdmin, async (req, res) => {
+  app.post('/api/admin/categories', requireAdmin, async (req: AuthedRequest, res) => {
     const db = getDb();
     const name = sanitizePlainText(req.body?.name, 80);
     if (!name) {
       res.status(400).json({ error: 'Category name is required.' });
       return;
     }
-    const existingSlugs = new Set(db.categories.map((c) => c.slug));
-    const slug = uniqueSlug(sanitizePlainText(req.body?.slug, 80) || name, existingSlugs, 'category');
+    const slug = uniqueSlug(sanitizePlainText(req.body?.slug, 80) || name, new Set(db.categories.map((c) => c.slug)), 'category');
     const category: Category = {
       id: newId('cat'),
       name,
@@ -677,6 +1001,7 @@ async function startServer() {
       createdAt: new Date().toISOString(),
     };
     db.categories.push(category);
+    logActivity(db, 'settings', `Created category "${name}"`, req.owner!.name);
     await saveDb(db);
     res.status(201).json({ category: { ...category, articleCount: 0 } });
   });
@@ -714,11 +1039,7 @@ async function startServer() {
     }
     const [removed] = db.categories.splice(idx, 1);
     const fallbackCat = db.categories[0];
-    for (const a of db.articles) {
-      if (a.categoryId === removed.id) {
-        a.categoryId = fallbackCat.id;
-      }
-    }
+    for (const a of db.articles) if (a.categoryId === removed.id) a.categoryId = fallbackCat.id;
     await saveDb(db);
     res.json({ ok: true, reassignedTo: fallbackCat.name });
   });
@@ -727,14 +1048,8 @@ async function startServer() {
   app.get('/api/admin/tags', requireAdmin, (_req, res) => {
     const db = getDb();
     const counts = new Map<string, number>();
-    for (const a of db.articles) {
-      for (const tid of a.tagIds) {
-        counts.set(tid, (counts.get(tid) || 0) + 1);
-      }
-    }
-    res.json({
-      tags: db.tags.map((t) => ({ ...t, articleCount: counts.get(t.id) || 0 })),
-    });
+    for (const a of db.articles) for (const tid of a.tagIds) counts.set(tid, (counts.get(tid) || 0) + 1);
+    res.json({ tags: db.tags.map((t) => ({ ...t, articleCount: counts.get(t.id) || 0 })) });
   });
 
   app.post('/api/admin/tags', requireAdmin, async (req, res) => {
@@ -750,12 +1065,7 @@ async function startServer() {
       res.status(409).json({ error: 'A tag with this name already exists.', tag: existing });
       return;
     }
-    const tag: Tag = {
-      id: newId('tag'),
-      name,
-      slug,
-      createdAt: new Date().toISOString(),
-    };
+    const tag: Tag = { id: newId('tag'), name, slug, createdAt: new Date().toISOString() };
     db.tags.push(tag);
     await saveDb(db);
     res.status(201).json({ tag: { ...tag, articleCount: 0 } });
@@ -788,24 +1098,20 @@ async function startServer() {
       return;
     }
     const [removed] = db.tags.splice(idx, 1);
-    for (const a of db.articles) {
-      a.tagIds = a.tagIds.filter((id) => id !== removed.id);
-    }
+    for (const a of db.articles) a.tagIds = a.tagIds.filter((id) => id !== removed.id);
     await saveDb(db);
     res.json({ ok: true });
   });
 
   // --- Media Library ---
   app.get('/api/admin/media', requireAdmin, (_req, res) => {
-    const db = getDb();
-    res.json({ media: [...db.media].sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt)) });
+    res.json({ media: [...getDb().media].sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt)) });
   });
 
-  app.post('/api/admin/media/upload', requireAdmin, (req, res) => {
+  app.post('/api/admin/media/upload', requireAdmin, (req: AuthedRequest, res) => {
     upload.single('file')(req, res, async (err: unknown) => {
       if (err) {
-        const message = err instanceof Error ? err.message : 'Upload failed.';
-        res.status(400).json({ error: message });
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Upload failed.' });
         return;
       }
       const file = req.file;
@@ -813,14 +1119,11 @@ async function startServer() {
         res.status(400).json({ error: 'No image file provided.' });
         return;
       }
-
-      // Magic-byte verification to prevent spoofed file uploads
       if (!matchesImageMagicBytes(file.path, file.mimetype)) {
         fs.unlink(file.path, () => {});
         res.status(400).json({ error: 'File content does not match a valid image format.' });
         return;
       }
-
       const db = getDb();
       const item: MediaItem = {
         id: newId('med'),
@@ -834,6 +1137,7 @@ async function startServer() {
         uploadedAt: new Date().toISOString(),
       };
       db.media.unshift(item);
+      logActivity(db, 'media', `Uploaded image "${item.originalName}"`, req.owner!.name);
       await saveDb(db);
       res.status(201).json({ media: item });
     });
@@ -903,13 +1207,218 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  // --- Appearance (Themes, Menus, Customizer) ---
+  app.get('/api/admin/appearance', requireAdmin, (_req, res) => {
+    res.json({ appearance: getDb().appearance });
+  });
+
+  app.put('/api/admin/appearance', requireAdmin, requireRole('owner', 'editor'), async (req: AuthedRequest, res) => {
+    const db = getDb();
+    const b = req.body || {};
+    const themeId = VALID_THEMES.includes(b.themeId) ? (b.themeId as PublicThemeId) : db.appearance.themeId;
+    const rawMenu = Array.isArray(b.menuItems) ? b.menuItems : db.appearance.menuItems;
+    const menuItems = rawMenu
+      .slice(0, 10)
+      .filter((m: unknown) => m && typeof m === 'object')
+      .map((m: { id?: unknown; label?: unknown; path?: unknown; isExternal?: unknown }) => ({
+        id: sanitizePlainText(m.id, 40) || newId('menu'),
+        label: sanitizePlainText(m.label, 30) || 'Link',
+        path: sanitizeMenuPath(typeof m.path === 'string' ? m.path : '/'),
+        isExternal: Boolean(m.isExternal),
+      }));
+
+    db.appearance = {
+      themeId,
+      accentColor: sanitizeAccentHex(b.accentColor),
+      showDateRibbon: b.showDateRibbon !== false,
+      menuItems: menuItems.length > 0 ? menuItems : db.appearance.menuItems,
+    };
+    logActivity(db, 'settings', `Updated appearance (theme: ${themeId})`, req.owner!.name);
+    await saveDb(db);
+    res.json({ appearance: db.appearance });
+  });
+
+  // --- Plugins / Integrations ---
+  app.get('/api/admin/plugins', requireAdmin, (_req, res) => {
+    res.json({ plugins: getDb().plugins });
+  });
+
+  app.put('/api/admin/plugins', requireAdmin, requireRole('owner'), async (req: AuthedRequest, res) => {
+    const db = getDb();
+    const b = req.body || {};
+    db.plugins = {
+      enableComments: b.enableComments !== false,
+      autoApproveComments: Boolean(b.autoApproveComments),
+      enableNewsletter: b.enableNewsletter !== false,
+      enableReadingProgress: b.enableReadingProgress !== false,
+      enableViewCounter: b.enableViewCounter !== false,
+      enableSocialSharing: b.enableSocialSharing !== false,
+      enableSchemaMarkup: b.enableSchemaMarkup !== false,
+      enableSitemap: b.enableSitemap !== false,
+    };
+    logActivity(db, 'settings', 'Updated plugin modules configuration', req.owner!.name);
+    await saveDb(db);
+    res.json({ plugins: db.plugins });
+  });
+
+  // --- Users (Owner-only management) ---
+  app.get('/api/admin/users', requireAdmin, (_req, res) => {
+    res.json({ users: findAllUsers().map(toPublicOwner) });
+  });
+
+  app.post('/api/admin/users', requireAdmin, requireRole('owner'), async (req: AuthedRequest, res) => {
+    const db = getDb();
+    const name = sanitizePlainText(req.body?.name, 100);
+    const email = sanitizePlainText(req.body?.email, 254).toLowerCase();
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const role: UserRole =
+      req.body?.role === 'editor' || req.body?.role === 'author' ? req.body.role : 'author';
+
+    if (!name || !isValidEmail(email) || password.length < 8) {
+      res.status(400).json({ error: 'Name, valid email, and password (min 8 chars) are required.' });
+      return;
+    }
+    if (findAllUsers().some((u) => u.email.toLowerCase() === email)) {
+      res.status(409).json({ error: 'A user with this email already exists.' });
+      return;
+    }
+    const { hash, salt } = await hashPassword(password);
+    const now = new Date().toISOString();
+    const user = {
+      id: newId('usr'),
+      name,
+      email,
+      bio: sanitizePlainText(req.body?.bio, 400),
+      avatarUrl: '',
+      role,
+      passwordHash: hash,
+      passwordSalt: salt,
+      passwordVersion: crypto.randomBytes(8).toString('hex'),
+      createdAt: now,
+      updatedAt: now,
+    };
+    db.users.push(user);
+    logActivity(db, 'user', `Added ${role} user "${name}"`, req.owner!.name);
+    await saveDb(db);
+    res.status(201).json({ user: toPublicOwner(user) });
+  });
+
+  app.delete('/api/admin/users/:id', requireAdmin, requireRole('owner'), async (req: AuthedRequest, res) => {
+    const db = getDb();
+    const target = db.users.find((u) => u.id === req.params.id);
+    if (!target) {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+    if (target.role === 'owner') {
+      res.status(400).json({ error: 'The permanent owner account cannot be deleted.' });
+      return;
+    }
+    db.users = db.users.filter((u) => u.id !== target.id);
+    logActivity(db, 'user', `Removed user "${target.name}"`, req.owner!.name);
+    await saveDb(db);
+    res.json({ ok: true });
+  });
+
+  // --- Tools (Site Health, Export, Sitemap Check) ---
+  app.get('/api/admin/tools/health', requireAdmin, (req, res) => {
+    const db = getDb();
+    const dbSize = fs.existsSync(DB_PATH) ? fs.statSync(DB_PATH).size : 0;
+    const uploadsWritable = fs.existsSync(UPLOADS_DIR);
+    const sitemapEntries = getSitemapEntries(req);
+    const hasCustomDomain = Boolean(db.seoSettings.canonicalBaseUrl.trim());
+    const hasGsc = Boolean(db.seoSettings.googleSiteVerification.trim());
+
+    const checks: Array<{ name: string; status: 'pass' | 'warn'; detail: string }> = [
+      {
+        name: 'Database Persistence',
+        status: dbSize > 0 ? 'pass' : 'warn',
+        detail: `Active JSON store (${(dbSize / 1024).toFixed(1)} KB on disk).`,
+      },
+      {
+        name: 'Media Upload Storage',
+        status: uploadsWritable ? 'pass' : 'warn',
+        detail: `${db.media.length} verified image file(s) in uploads directory.`,
+      },
+      {
+        name: 'Dynamic XML Sitemap',
+        status: db.plugins.enableSitemap ? 'pass' : 'warn',
+        detail: db.plugins.enableSitemap
+          ? `Serving ${sitemapEntries.length} public URLs at /sitemap.xml.`
+          : 'Sitemap module is currently disabled.',
+      },
+      {
+        name: 'Search Indexing',
+        status: db.seoSettings.allowIndexing ? 'pass' : 'warn',
+        detail: db.seoSettings.allowIndexing
+          ? 'Public pages allow search engine indexing.'
+          : 'robots.txt is currently blocking search engines.',
+      },
+      {
+        name: 'Canonical Domain',
+        status: hasCustomDomain ? 'pass' : 'warn',
+        detail: hasCustomDomain
+          ? `Configured as ${db.seoSettings.canonicalBaseUrl}.`
+          : 'Not set yet — defaults to current host. Set your domain in SEO Settings when deploying.',
+      },
+      {
+        name: 'Google Search Console',
+        status: hasGsc ? 'pass' : 'warn',
+        detail: hasGsc
+          ? 'Verification meta tag is active.'
+          : 'Optional verification code not yet configured.',
+      },
+    ];
+
+    res.json({
+      status: checks.every((c) => c.status === 'pass') ? 'good' : 'attention',
+      checks,
+      sitemapUrlCount: sitemapEntries.length,
+      databaseSizeBytes: dbSize,
+      uploadsCount: db.media.length,
+    });
+  });
+
+  app.get('/api/admin/tools/sitemap-check', requireAdmin, (req, res) => {
+    const entries = getSitemapEntries(req);
+    const db = getDb();
+    res.json({
+      enabled: db.plugins.enableSitemap,
+      urlCount: entries.length,
+      entries: entries.slice(0, 100),
+      robotsTxt: generateRobotsTxt(req),
+    });
+  });
+
+  app.get('/api/admin/tools/export', requireAdmin, requireRole('owner'), (_req, res) => {
+    const db = getDb();
+    const safeExport = {
+      exportedAt: new Date().toISOString(),
+      siteName: db.settings.siteName,
+      settings: db.settings,
+      seoSettings: db.seoSettings,
+      appearance: db.appearance,
+      plugins: db.plugins,
+      categories: db.categories,
+      tags: db.tags,
+      pages: db.pages,
+      articles: db.articles,
+      comments: db.comments,
+      subscribers: db.subscribers,
+      media: db.media,
+    };
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="journalora-backup.json"');
+    res.send(JSON.stringify(safeExport, null, 2));
+  });
+
   // --- Website & SEO Settings ---
   app.get('/api/admin/settings', requireAdmin, (_req, res) => {
     const db = getDb();
     res.json({ settings: db.settings, seo: db.seoSettings });
   });
 
-  app.put('/api/admin/settings', requireAdmin, async (req, res) => {
+  app.put('/api/admin/settings', requireAdmin, requireRole('owner', 'editor'), async (req: AuthedRequest, res) => {
     const db = getDb();
     const b = req.body || {};
     db.settings = {
@@ -930,12 +1439,15 @@ async function startServer() {
       privacyPolicyBody: sanitizePlainText(b.privacyPolicyBody, 16000),
       termsBody: sanitizePlainText(b.termsBody, 16000),
       postsPerPage: Math.min(36, Math.max(3, Number(b.postsPerPage) || 12)),
+      timezone: sanitizePlainText(b.timezone, 60) || 'UTC',
+      dateFormat: sanitizePlainText(b.dateFormat, 40) || 'MMMM D, YYYY',
     };
+    logActivity(db, 'settings', 'Updated general website settings', req.owner!.name);
     await saveDb(db);
     res.json({ settings: db.settings });
   });
 
-  app.put('/api/admin/seo', requireAdmin, async (req, res) => {
+  app.put('/api/admin/seo', requireAdmin, requireRole('owner', 'editor'), async (req: AuthedRequest, res) => {
     const db = getDb();
     const b = req.body || {};
     db.seoSettings = {
@@ -948,14 +1460,19 @@ async function startServer() {
       robotsTxtCustom: sanitizePlainText(b.robotsTxtCustom, 2000),
       allowIndexing: b.allowIndexing !== false,
     };
+    logActivity(db, 'settings', 'Updated SEO & sitemap settings', req.owner!.name);
     await saveDb(db);
     res.json({ seo: db.seoSettings });
   });
 
-  // --- Admin Profile Settings ---
+  // --- Profile ---
   app.put('/api/admin/profile', requireAdmin, async (req: AuthedRequest, res) => {
     const db = getDb();
-    const owner = db.owner!;
+    const user = findAllUsers().find((u) => u.id === req.owner!.id);
+    if (!user) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
     const name = sanitizePlainText(req.body?.name, 100);
     const email = sanitizePlainText(req.body?.email, 254).toLowerCase();
     const bio = sanitizePlainText(req.body?.bio, 600);
@@ -963,16 +1480,16 @@ async function startServer() {
     const currentPassword = typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
     const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
 
-    if (name) owner.name = name;
+    if (name) user.name = name;
     if (email) {
       if (!isValidEmail(email)) {
         res.status(400).json({ error: 'Please provide a valid email address.' });
         return;
       }
-      owner.email = email;
+      user.email = email;
     }
-    owner.bio = bio;
-    owner.avatarUrl = avatarUrl;
+    user.bio = bio;
+    user.avatarUrl = avatarUrl;
 
     let refreshedToken: { token: string; expiresAt: string } | null = null;
     if (newPassword) {
@@ -980,7 +1497,7 @@ async function startServer() {
         res.status(400).json({ error: 'Current password is required to set a new password.' });
         return;
       }
-      const ok = await verifyPassword(currentPassword, owner.passwordSalt, owner.passwordHash);
+      const ok = await verifyPassword(currentPassword, user.passwordSalt, user.passwordHash);
       if (!ok) {
         res.status(403).json({ error: 'Current password is incorrect.' });
         return;
@@ -990,28 +1507,26 @@ async function startServer() {
         return;
       }
       const { hash, salt } = await hashPassword(newPassword);
-      owner.passwordHash = hash;
-      owner.passwordSalt = salt;
-      owner.passwordVersion = crypto.randomBytes(8).toString('hex');
-      refreshedToken = issueToken(owner);
+      user.passwordHash = hash;
+      user.passwordSalt = salt;
+      user.passwordVersion = crypto.randomBytes(8).toString('hex');
+      refreshedToken = issueToken(user);
     }
 
-    owner.updatedAt = new Date().toISOString();
+    user.updatedAt = new Date().toISOString();
+    if (db.owner && db.owner.id === user.id) db.owner = user;
     await saveDb(db);
     res.json({
-      owner: toPublicOwner(owner),
+      owner: toPublicOwner(user),
       ...(refreshedToken ? { token: refreshedToken.token, expiresAt: refreshedToken.expiresAt } : {}),
     });
   });
 
-  // Unknown API route 404
   app.use('/api/*', (_req, res) => {
     res.status(404).json({ error: 'API endpoint not found.' });
   });
 
-  // =========================================================================
-  // FRONTEND SERVING (Vite dev middleware vs production dist)
-  // =========================================================================
+  // Frontend Serving
   if (!isProd) {
     const vite = await createViteServer({
       server: { middlewareMode: true },

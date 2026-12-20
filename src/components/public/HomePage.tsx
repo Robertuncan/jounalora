@@ -27,20 +27,22 @@ export function HomePage({ data, onNavigate }: HomePageProps) {
   return (
     <div>
       {/* Publication Masthead Banner */}
-      <section className="border-b border-[#E6E2DC] bg-[#F8F7F4]">
-        <div className="max-w-[1200px] mx-auto px-5 sm:px-8 py-6 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-[#57534E]">
-          <span>{settings.tagline}</span>
-          <span>
-            {new Date().toLocaleDateString('en-US', {
-              weekday: 'long',
-              year: 'numeric',
-              month: 'long',
-              day: 'numeric',
-            })}
-            {totalPublished > 0 ? ` · ${totalPublished} published ${totalPublished === 1 ? 'article' : 'articles'}` : ''}
-          </span>
-        </div>
-      </section>
+      {data.appearance?.showDateRibbon !== false && (
+        <section className="border-b border-[#E6E2DC] bg-[#F8F7F4]">
+          <div className="max-w-[1200px] mx-auto px-5 sm:px-8 py-6 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-[#57534E]">
+            <span>{settings.tagline}</span>
+            <span>
+              {new Date().toLocaleDateString('en-US', {
+                weekday: 'long',
+                year: 'numeric',
+                month: 'long',
+                day: 'numeric',
+              })}
+              {totalPublished > 0 ? ` · ${totalPublished} published ${totalPublished === 1 ? 'article' : 'articles'}` : ''}
+            </span>
+          </div>
+        </section>
+      )}
 
       {/* Clean Owner-Ready Editorial Front Page when 0 articles are published */}
       {totalPublished === 0 ? (
@@ -232,7 +234,9 @@ export function HomePage({ data, onNavigate }: HomePageProps) {
         </div>
       </section>
 
-      <NewsletterSection siteName={settings.siteName || 'JOURNALORA'} />
+      {data.plugins?.enableNewsletter !== false && (
+        <NewsletterSection siteName={settings.siteName || 'JOURNALORA'} />
+      )}
     </div>
   );
 }

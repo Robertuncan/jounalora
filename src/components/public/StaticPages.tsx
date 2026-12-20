@@ -1,11 +1,13 @@
 import React, { useState } from 'react';
 import type { SiteSettings } from '../../types';
 import { publicApi } from '../../lib/api';
+import { sanitizeArticleHtml } from '../../lib/sanitize';
 import { EDITORIAL_LIBRARY_IMAGE } from '../../lib/utils';
 import { SafeImage } from '../common/SafeImage';
 
 interface StaticPageProps {
   settings: SiteSettings;
+  contentHtml?: string;
 }
 
 function renderParagraphs(text: string) {
@@ -31,7 +33,8 @@ function renderParagraphs(text: string) {
     });
 }
 
-export function AboutPage({ settings }: StaticPageProps) {
+export function AboutPage({ settings, contentHtml }: StaticPageProps) {
+  const safeHtml = contentHtml && contentHtml.trim() ? sanitizeArticleHtml(contentHtml) : '';
   return (
     <div className="max-w-[1100px] mx-auto px-5 sm:px-8 py-14 sm:py-20 space-y-12">
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-stretch">
@@ -55,20 +58,28 @@ export function AboutPage({ settings }: StaticPageProps) {
         </div>
       </div>
 
-      <div className="max-w-[68ch] space-y-5 pt-6 border-t border-[#E6E2DC]">
-        {renderParagraphs(settings.aboutBody)}
-      </div>
+      {safeHtml ? (
+        <div
+          className="journal-prose max-w-[68ch] pt-6 border-t border-[#E6E2DC]"
+          dangerouslySetInnerHTML={{ __html: safeHtml }}
+        />
+      ) : (
+        <div className="max-w-[68ch] space-y-5 pt-6 border-t border-[#E6E2DC]">
+          {renderParagraphs(settings.aboutBody)}
+        </div>
+      )}
     </div>
   );
 }
 
-export function ContactPage({ settings }: StaticPageProps) {
+export function ContactPage({ settings, contentHtml }: StaticPageProps) {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [subject, setSubject] = useState('');
   const [message, setMessage] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const safeIntroHtml = contentHtml && contentHtml.trim() ? sanitizeArticleHtml(contentHtml) : '';
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -99,9 +110,16 @@ export function ContactPage({ settings }: StaticPageProps) {
             Editorial Desk
           </p>
           <h1 className="font-serif text-4xl font-semibold text-[#171614]">Contact Us</h1>
-          <p className="text-base leading-relaxed text-[#57534E]">
-            Send story inquiries, corrections, licensing questions, or reader correspondence directly to the {settings.siteName} administration inbox.
-          </p>
+          {safeIntroHtml ? (
+            <div
+              className="journal-prose text-base leading-relaxed text-[#57534E]"
+              dangerouslySetInnerHTML={{ __html: safeIntroHtml }}
+            />
+          ) : (
+            <p className="text-base leading-relaxed text-[#57534E]">
+              Send story inquiries, corrections, licensing questions, or reader correspondence directly to the {settings.siteName} administration inbox.
+            </p>
+          )}
           <div className="border-t border-[#E6E2DC] pt-5 space-y-2 text-sm text-[#44403C]">
             <div>
               <span className="block text-xs uppercase tracking-wider text-[#78716C] mb-0.5">Email</span>
@@ -201,18 +219,25 @@ export function LegalPage({
   title,
   kicker,
   body,
+  contentHtml,
 }: {
   title: string;
   kicker: string;
   body: string;
+  contentHtml?: string;
 }) {
+  const safeHtml = contentHtml && contentHtml.trim() ? sanitizeArticleHtml(contentHtml) : '';
   return (
     <div className="max-w-[780px] mx-auto px-5 sm:px-8 py-14 sm:py-20 space-y-8">
       <div className="border-b border-[#E6E2DC] pb-6 space-y-2">
         <p className="text-xs font-semibold tracking-widest uppercase text-[#1E3A8A]">{kicker}</p>
         <h1 className="font-serif text-4xl font-semibold text-[#171614]">{title}</h1>
       </div>
-      <div className="space-y-5">{renderParagraphs(body)}</div>
+      {safeHtml ? (
+        <div className="journal-prose" dangerouslySetInnerHTML={{ __html: safeHtml }} />
+      ) : (
+        <div className="space-y-5">{renderParagraphs(body)}</div>
+      )}
     </div>
   );
 }
