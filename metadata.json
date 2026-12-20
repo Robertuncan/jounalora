@@ -1,0 +1,6 @@
+{
+  "name": "JOURNALORA",
+  "description": "Independent editorial journal publishing platform with a private owner-controlled CMS, rich text article editor, media library, and full SEO suite.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
